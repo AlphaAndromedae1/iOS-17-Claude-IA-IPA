@@ -95,8 +95,13 @@
     }
   }
 
-  // One download per file, shared by a preload and the style sheet that follows it.
+  // One download per file, shared by a preload and the style sheet that follows it. The text is only
+  // kept until the corrected copy is in the page (or a minute after a preload, in case the page turns
+  // it into a style sheet), so the page doesn't hold a second copy of every style sheet in memory.
   var texts = {};
+  function forget(href) {
+    delete texts[href];
+  }
   function getText(href) {
     if (!texts[href]) {
       texts[href] = download(href).catch(function (error) {
@@ -195,8 +200,10 @@
   function answerPreload(link) {
     if (link.__claudeWebPreload) return;
     link.__claudeWebPreload = true;
-    getText(ownURL(link).href).then(function () {
+    var href = ownURL(link).href;
+    getText(href).then(function () {
       dispatch(link, "load");
+      setTimeout(function () { forget(href); }, 60000);
     }, function () {
       dispatch(link, "error");
     });
@@ -216,6 +223,7 @@
     if (held) hide();
     getText(url.href).then(function (css) {
       if (typeof css !== "string") throw new Error("No text came back");
+      forget(url.href);
       var result = fix(css, url.href);
       var how = insert(link, result.css);
       report({ fixed: url.href, count: result.count, hasCount: result.hasCount, how: how });

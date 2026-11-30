@@ -39,6 +39,7 @@ final class WebViewController: UIViewController {
     /// Set by Troubleshoot > Reload Without Add-ons, until the app is next opened.
     private var addOnsDisabled = false
     private var reloadWhenActive = false
+    private var lastMemoryRelief: Date?
     private var downloads: [WKDownload: URL] = [:]
     private var statusBarStyle: UIStatusBarStyle = .default
 
@@ -290,8 +291,26 @@ final class WebViewController: UIViewController {
         DebugLog.shared.save()
     }
 
+    /// Gives back what memory the app can without affecting the page: WebKit's in-memory cache
+    /// and the in-memory part of the URL cache. Nothing on disk is touched, so sign-in stays.
     @objc private func memoryWarning() {
-        DebugLog.shared.warning("App", "iOS reported low memory")
+        // iOS often sends several in a row; one clear-out every half minute is plenty.
+        let now = Date()
+        if let last = lastMemoryRelief, now.timeIntervalSince(last) < 30 {
+            DebugLog.shared.warning("App", "iOS reported low memory")
+            return
+        }
+        lastMemoryRelief = now
+
+        let capacity = URLCache.shared.memoryCapacity
+        URLCache.shared.memoryCapacity = 0  // drops what it holds in memory; the disk part stays
+        URLCache.shared.memoryCapacity = capacity
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
+
+        DebugLog.shared.warning(
+            "App", "iOS reported low memory",
+            details: "Emptied WebKit's in-memory cache to help. Nothing on disk was touched, so you stay signed in."
+        )
     }
 
     @objc private func appWillEnterForeground() {
