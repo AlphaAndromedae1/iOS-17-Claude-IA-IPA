@@ -314,12 +314,16 @@ final class WebViewController: UIViewController {
     }
 
     @objc private func appWillEnterForeground() {
-        if reloadWhenActive {
-            reloadWhenActive = false
-            load(webView.url ?? Self.homeURL)
-        }
+        // Clean first, then load once: loading while it cleans, then reloading, cut the first load short
+        // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
-            if cleared { self?.reloadPage() }
+            guard let self else { return }
+            if self.reloadWhenActive {
+                self.reloadWhenActive = false
+                self.load(self.webView.url ?? Self.homeURL)
+            } else if cleared {
+                self.reloadPage()
+            }
         }
     }
 
