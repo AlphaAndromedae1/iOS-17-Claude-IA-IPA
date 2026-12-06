@@ -1,0 +1,99 @@
+// Tests for Shared/style-fix.js, the iOS 17.3 crash fix the app and the Safari tweak inject into claude.ai.
+// Run with: node --test tests/style-fix.test.js   (needs Playwright with Chromium)
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("fs");
+const path = require("path");
+const { launch, openPage, sheetsDone, pageCSS, RELATIVE_COLOR, HAS } = require("./harness");
+
+let browser;
+test.before(async () => { browser = await launch(); });
+test.after(() => browser.close());
+
+const SHEET = "https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/test.css";
+const CRASHING_CSS = [
+  "@layer base { @supports (color: rgb(from red r g b)) { .rel { color: rgb(from red r g b); } } }",
+  ".box:has(.inner) { color: red; }",
+  ".ok { color: rgb(0, 128, 0); }",
+].join("\n");
+
+test("Claude's style sheets are fixed, applied, and downloaded once", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="preload" as="style" href="${SHEET}">
+           <link rel="stylesheet" href="${SHEET}" onload="window.linkLoaded = true">
+           <p class="ok" id="ok">ok</p>`,
+    sheets: { [SHEET]: CRASHING_CSS },
+  });
+  const reports = await sheetsDone(page, 1);
+  assert.deepStrictEqual(reports.filter((r) => r.failed), []);
+
+  const css = await pageCSS(page);
+  assert.doesNotMatch(css, HAS);
+  assert.doesNotMatch(css, RELATIVE_COLOR);
+  assert.strictEqual(await page.evaluate(() => getComputedStyle(document.getElementById("ok")).color), "rgb(0, 128, 0)");
+  assert.strictEqual(await page.evaluate(() => window.linkLoaded), true, "the page's link should get its load event");
+  assert.strictEqual(page.downloads[SHEET], 1, "the preload and the style sheet should share one download");
+  await page.close();
+});
+
+test("CSS the page adds itself has :has() turned off, and nothing is renamed twice", async () => {
+  const page = await openPage(browser, {
+    html: `<style id="early">.a:has(.b) { color: red; } .c { color: blue; }</style>`,
+  });
+  const result = await page.evaluate(() => {
+    const added = document.createElement("style");
+    added.textContent = ".d:has(.e) { color: red; } .f:-claude-web-unsupported-has(.g) { color: red; }";
+    document.head.appendChild(added);
+    const sheet = document.getElementById("early").sheet;
+    sheet.insertRule(".h:has(.i) { color: red; }", sheet.cssRules.length);
+    return { early: Array.from(sheet.cssRules, (r) => r.cssText).join(" "), added: added.textContent };
+  });
+  assert.doesNotMatch(result.early, HAS, "a <style> already in the page and insertRule");
+  assert.match(result.early, /\.c/, "rules without :has() stay");
+  assert.doesNotMatch(result.added, HAS, "a <style> a script adds");
+  assert.strictEqual(result.added.split("-claude-web-unsupported-has(").length - 1, 2);
+  assert.doesNotMatch(result.added, /unsupported-[\w-]*unsupported/);
+  await page.close();
+});
+
+test("the message box placeholder hides once there's text, with :has() still off", async () => {
+  // composer.css holds claude.ai's own rules for this, taken from its style sheet.
+  const rules = fs.readFileSync(path.join(__dirname, "fixtures", "composer.css"), "utf8");
+  const composer = (empty) => `<div data-cds="ChatComposer" id="composer">
+      <div data-composer-placeholder id="placeholder">Type / for commands</div>
+      <div data-cds="ChatComposerEditor">
+        <div id="doc" data-doc-empty="${empty}" contenteditable></div>
+        <div data-cds-part="draft-stand-in" id="stand-in">draft</div>
+      </div>
+      <span id="hint" class="[[data-cds=ChatComposer]:has([data-doc-empty=false])_&amp;]:invisible">hint</span>
+    </div>`;
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}"><div class="cds-root" id="root">${composer("true")}</div>`,
+    sheets: { [SHEET]: rules },
+  });
+  await sheetsDone(page, 1);
+  const css = await pageCSS(page);
+  assert.doesNotMatch(css, HAS);
+  assert.match(css, /-claude-web-unsupported-has\(\.x\)/, "other :has() rules stay off");
+
+  const visibility = () => page.evaluate(() =>
+    ["placeholder", "stand-in", "hint"].map((id) => getComputedStyle(document.getElementById(id)).visibility).join(" "));
+  const setDoc = (value) => page.evaluate((value) => document.getElementById("doc").setAttribute("data-doc-empty", value), value);
+
+  assert.strictEqual(await visibility(), "visible visible visible", "empty");
+  await setDoc("false");
+  assert.strictEqual(await visibility(), "hidden hidden hidden", "after typing");
+  await setDoc("true");
+  assert.strictEqual(await visibility(), "visible visible visible", "after clearing");
+
+  await page.evaluate((html) => {
+    document.getElementById("composer").remove();
+    document.getElementById("root").insertAdjacentHTML("beforeend", html);
+  }, composer("false"));
+  assert.strictEqual(await visibility(), "hidden hidden hidden", "a composer that opens with a saved draft");
+
+  await page.evaluate(() => document.getElementById("composer").remove());
+  const left = await page.evaluate(() => document.querySelectorAll("[data-claude-web-doc-filled], [data-claude-web-next-doc-filled]").length);
+  assert.strictEqual(left, 0, "no marks left once the composer has gone");
+  await page.close();
+});

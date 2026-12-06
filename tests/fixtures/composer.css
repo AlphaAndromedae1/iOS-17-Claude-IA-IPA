@@ -1,0 +1,6 @@
+.cds-root [data-composer-placeholder]:has(+[data-cds=ChatComposerEditor] [data-doc-empty=false]),.cds-root [data-cds=ChatComposerEditor]:has([data-doc-empty=false]) [data-cds-part=draft-stand-in],.cds-root [data-composer-placeholder][data-follows-document]:has(+[data-cds=ChatComposerEditor] [data-doc-placeholder=false]){visibility:hidden}
+[data-cds=ChatComposer]:has([data-composer-placeholder]) .\[\[data-cds\=ChatComposer\]\:has\(\[data-composer-placeholder\]\)_\&\]\:visible{visibility:visible}
+[data-cds=ChatComposer]:has([data-doc-empty=false]) .\[\[data-cds\=ChatComposer\]\:has\(\[data-doc-empty\=false\]\)_\&\]\:\!invisible{visibility:hidden!important}
+[data-cds=ChatComposer]:has([data-doc-empty=false]) .\[\[data-cds\=ChatComposer\]\:has\(\[data-doc-empty\=false\]\)_\&\]\:invisible{visibility:hidden}
+div:has([data-doc-empty=false])~.\[div\:has\(\[data-doc-empty\=false\]\)\~\&\]\:invisible,div:has([data-doc-empty=false])~[data-chat-overlay] .\[div\:has\(\[data-doc-empty\=false\]\)\~\[data-chat-overlay\]_\&\]\:invisible{visibility:hidden}
+.other:has(.x){color:red}

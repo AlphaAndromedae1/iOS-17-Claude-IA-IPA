@@ -16,3 +16,6 @@ DerivedData/
 SafariTweak/.theos/
 SafariTweak/packages/
 SafariTweak/StyleFixJS.h
+
+# Playwright, installed by the test workflows
+node_modules/

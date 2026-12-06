@@ -275,6 +275,20 @@ Debug builds run from Xcode can be inspected; the release IPA built by GitHub Ac
 debug build, connect the iPhone to a Mac and enable Settings → Safari → Advanced → Web Inspector. Then, in
 Safari on the Mac, choose Develop → *your iPhone* → claude.ai.
 
+### Tests
+
+The iOS 17 fix (`Shared/style-fix.js`) has browser tests in `tests/`, run on every push next to the
+IPA build. They check that crashing CSS is rewritten, style sheets still apply and download once, CSS the
+page adds itself is covered, and the message box placeholder still hides. Run them with Playwright:
+
+```bash
+node --test tests/style-fix.test.js
+```
+
+Once a day, the **Check claude.ai** workflow runs the fix on the style sheets claude.ai serves that day
+(`tests/live-check.js`). A failed run, which GitHub also emails about, means claude.ai changed something
+the fix depends on, usually before it shows up in the app.
+
 ## Troubleshooting
 
 If you see **"Claude keeps stopping"**, the screen shows why iOS stopped the page (a crash or the

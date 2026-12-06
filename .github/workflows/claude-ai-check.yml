@@ -1,0 +1,33 @@
+name: Check claude.ai
+
+# Once a day, runs the iOS 17 fix on the style sheets claude.ai serves that day (tests/live-check.js),
+# so a change on claude.ai's side that would crash iOS 17.3 or bring back the placeholder over typed
+# text shows up here as a failed run (and a GitHub email) before it shows up in the app.
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+  push:
+    paths:
+      - Shared/style-fix.js
+      - tests/**
+      - .github/workflows/claude-ai-check.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright
+        run: |
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Run the fix on claude.ai's current style sheets
+        run: node tests/live-check.js
