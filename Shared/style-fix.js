@@ -130,6 +130,17 @@
     try { return new URL(path, base).href; } catch (e) { return path; }
   }
 
+  // claude.ai's composer hides its placeholder, a draft stand-in and a few hints once you type, with
+  // :has() rules that test what the editor says about itself (data-doc-empty="false"). Those tests
+  // are swapped for attributes that mirrorComposer() keeps up to date, so they work with :has() off:
+  //   :has(TEST)                                  -> [data-claude-web-NAME] on every ancestor of TEST
+  //   :has(+[data-cds=ChatComposerEditor] TEST)   -> [data-claude-web-next-NAME] on the editor's previous sibling
+  var EDITOR = "[data-cds=ChatComposerEditor]";
+  var MIRRORS = [
+    { test: "[data-doc-empty=false]", name: "doc-filled" },
+    { test: "[data-doc-placeholder=false]", name: "doc-no-placeholder" },
+  ];
+
   // Renames relative colours and :has() to names WebKit doesn't know, so it skips them instead of
   // crashing. Safe to run on text that has already been through it.
   function rewrite(css) {
@@ -137,6 +148,10 @@
     css = css.replace(RELATIVE_COLOR, function (match, before, name) {
       count++;
       return before + "-claude-web-unsupported-" + name + "(from ";
+    });
+    MIRRORS.forEach(function (mirror) {
+      css = css.split(":has(+" + EDITOR + " " + mirror.test + ")").join("[data-claude-web-next-" + mirror.name + "]")
+        .split(":has(" + mirror.test + ")").join("[data-claude-web-" + mirror.name + "]");
     });
     css = css.replace(HAS, function () {
       hasCount++;
@@ -360,18 +375,56 @@
     }
   }
 
-  var observing = { childList: true, subtree: true, attributes: true, attributeFilter: ["rel", "href"] };
+  // Sets the attributes the composer's rewritten rules test (see MIRRORS) on exactly the elements the
+  // original :has() rules would have matched. Runs only when an editor's state changes or one comes or goes.
+  function mirrorComposer() {
+    MIRRORS.forEach(function (mirror) {
+      var inside = new Set(), next = new Set();
+      var found = document.querySelectorAll(mirror.test);
+      for (var i = 0; i < found.length; i++) {
+        for (var el = found[i].parentElement; el; el = el.parentElement) inside.add(el);
+        var editor = found[i].closest(EDITOR);
+        if (editor && editor.previousElementSibling) next.add(editor.previousElementSibling);
+      }
+      mark("data-claude-web-" + mirror.name, inside);
+      mark("data-claude-web-next-" + mirror.name, next);
+    });
+  }
+  function mark(attribute, elements) {
+    var old = document.querySelectorAll("[" + attribute + "]");
+    for (var i = 0; i < old.length; i++) if (!elements.has(old[i])) old[i].removeAttribute(attribute);
+    elements.forEach(function (el) { if (!el.hasAttribute(attribute)) el.setAttribute(attribute, ""); });
+  }
+  var EDITOR_STATE = "[data-doc-empty],[data-doc-placeholder]";
+  function holdsEditorState(node) {
+    return node.nodeType === 1 && (node.matches(EDITOR_STATE) || !!node.querySelector(EDITOR_STATE));
+  }
+
+  var observing = {
+    childList: true, subtree: true, attributes: true, attributeOldValue: true,
+    attributeFilter: ["rel", "href", "data-doc-empty", "data-doc-placeholder"],
+  };
   var observer = new MutationObserver(function (records) {
+    var composer = false;
     for (var i = 0; i < records.length; i++) {
       var record = records[i];
       if (record.type === "attributes") {
-        scan(record.target);
+        if (record.attributeName === "rel" || record.attributeName === "href") scan(record.target);
+        // The editor may set the same value on every keystroke; only a real change matters.
+        else if (record.oldValue !== record.target.getAttribute(record.attributeName)) composer = true;
       } else if (record.target.nodeName === "STYLE") {
         fixStyleElement(record.target);  // text added to or replaced in a <style>
       } else {
-        for (var j = 0; j < record.addedNodes.length; j++) scan(record.addedNodes[j]);
+        for (var j = 0; j < record.addedNodes.length; j++) {
+          scan(record.addedNodes[j]);
+          composer = composer || holdsEditorState(record.addedNodes[j]);
+        }
+        for (var k = 0; k < record.removedNodes.length && !composer; k++) {
+          composer = holdsEditorState(record.removedNodes[k]);
+        }
       }
     }
+    if (composer) mirrorComposer();
   });
   observer.observe(document, observing);
 

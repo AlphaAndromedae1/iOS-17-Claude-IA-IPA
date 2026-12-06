@@ -56,6 +56,10 @@ comes from:
 WebKit then has no `:has()` selectors to re-check, as in a browser without `:has()` support. Some
 visual touches that rely on `:has()` won't appear, but the page doesn't crash.
 
+The message box is the exception: claude.ai hides its placeholder ("Type / for commands") with
+`:has()` once you type, so the script marks the elements those rules were looking for with plain
+attributes and points the rules at them instead.
+
 (Version 1.3.0 tried to swap the files from a script while WebKit was still downloading them. WebKit
 reads a style sheet as soon as its download finishes, and that happened first, so it still crashed.
 Blocking the download avoids that race.)
