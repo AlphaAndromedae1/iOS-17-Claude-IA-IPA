@@ -132,9 +132,11 @@
 
   // claude.ai's composer hides its placeholder, a draft stand-in and a few hints once you type, with
   // :has() rules that test what the editor says about itself (data-doc-empty="false"). Those tests
-  // are swapped for attributes that mirrorComposer() keeps up to date, so they work with :has() off:
-  //   :has(TEST)                                  -> [data-claude-web-NAME] on every ancestor of TEST
-  //   :has(+[data-cds=ChatComposerEditor] TEST)   -> [data-claude-web-next-NAME] on the editor's previous sibling
+  // are swapped for an attribute mirrorComposer() keeps on every ancestor of TEST, so they work with :has() off:
+  //   :has(TEST)                                  -> [data-claude-web-NAME]
+  //   :has(+[data-cds=ChatComposerEditor] TEST)   -> :is([data-claude-web-NAME] > *)
+  // The second asks the placeholder's parent, which also holds the editor, rather than the placeholder
+  // itself, so a placeholder claude.ai redraws while you're typing is hidden too.
   var EDITOR = "[data-cds=ChatComposerEditor]";
   var MIRRORS = [
     { test: "[data-doc-empty=false]", name: "doc-filled" },
@@ -150,8 +152,9 @@
       return before + "-claude-web-unsupported-" + name + "(from ";
     });
     MIRRORS.forEach(function (mirror) {
-      css = css.split(":has(+" + EDITOR + " " + mirror.test + ")").join("[data-claude-web-next-" + mirror.name + "]")
-        .split(":has(" + mirror.test + ")").join("[data-claude-web-" + mirror.name + "]");
+      var attribute = "[data-claude-web-" + mirror.name + "]";
+      css = css.split(":has(+" + EDITOR + " " + mirror.test + ")").join(":is(" + attribute + " > *)")
+        .split(":has(" + mirror.test + ")").join(attribute);
     });
     css = css.replace(HAS, function () {
       hasCount++;
@@ -375,19 +378,16 @@
     }
   }
 
-  // Sets the attributes the composer's rewritten rules test (see MIRRORS) on exactly the elements the
-  // original :has() rules would have matched. Runs only when an editor's state changes or one comes or goes.
+  // Sets the attribute the composer's rewritten rules test (see MIRRORS) on every ancestor of what the
+  // editor reports. Runs only when an editor's state changes or one comes or goes.
   function mirrorComposer() {
     MIRRORS.forEach(function (mirror) {
-      var inside = new Set(), next = new Set();
+      var inside = new Set();
       var found = document.querySelectorAll(mirror.test);
       for (var i = 0; i < found.length; i++) {
         for (var el = found[i].parentElement; el; el = el.parentElement) inside.add(el);
-        var editor = found[i].closest(EDITOR);
-        if (editor && editor.previousElementSibling) next.add(editor.previousElementSibling);
       }
       mark("data-claude-web-" + mirror.name, inside);
-      mark("data-claude-web-next-" + mirror.name, next);
     });
   }
   function mark(attribute, elements) {

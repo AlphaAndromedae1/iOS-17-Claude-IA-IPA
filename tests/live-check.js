@@ -12,7 +12,8 @@ const PAGE = "https://claude.ai/code";
 const OWN_HOST = /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/i;
 const USER_AGENT = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3_1 like Mac OS X) AppleWebKit/605.1.15 " +
   "(KHTML, like Gecko) Version/17.3.1 Mobile/15E148 Safari/604.1";
-const COMPOSER_MARKS = ["data-claude-web-doc-filled", "data-claude-web-next-doc-filled"];
+// What the fix turns the message box rules into (see MIRRORS in Shared/style-fix.js).
+const COMPOSER_RULES = ["[data-claude-web-doc-filled]", ":is([data-claude-web-doc-filled] > *)"];
 
 async function download(url) {
   const response = await fetch(url, { headers: { "user-agent": USER_AGENT } });
@@ -53,9 +54,9 @@ async function main() {
     for (const r of reports.filter((r) => r.failed)) problems.push(`Couldn't fix ${r.failed}: ${r.error}`);
     if (HAS.test(css)) problems.push(":has() got through the fix.");
     if (RELATIVE_COLOR.test(css)) problems.push("A relative colour got through the fix.");
-    for (const mark of COMPOSER_MARKS) {
-      if (!css.includes(`[${mark}]`)) {
-        problems.push(`No rule uses [${mark}]: claude.ai changed how it hides the message box placeholder ` +
+    for (const rule of COMPOSER_RULES) {
+      if (!css.includes(rule)) {
+        problems.push(`No rule uses ${rule}: claude.ai changed how it hides the message box placeholder ` +
           "(its data-doc-empty rules), so the placeholder may show over typed text again.");
       }
     }

@@ -86,6 +86,15 @@ test("the message box placeholder hides once there's text, with :has() still off
   await setDoc("true");
   assert.strictEqual(await visibility(), "visible visible visible", "after clearing");
 
+  // claude.ai sometimes redraws the placeholder while you type; the new one must stay hidden too.
+  await setDoc("false");
+  await page.evaluate(() => {
+    const placeholder = document.getElementById("placeholder");
+    placeholder.replaceWith(placeholder.cloneNode(true));
+  });
+  assert.strictEqual(await visibility(), "hidden hidden hidden", "placeholder redrawn while typing");
+  await setDoc("true");
+
   await page.evaluate((html) => {
     document.getElementById("composer").remove();
     document.getElementById("root").insertAdjacentHTML("beforeend", html);
@@ -93,7 +102,7 @@ test("the message box placeholder hides once there's text, with :has() still off
   assert.strictEqual(await visibility(), "hidden hidden hidden", "a composer that opens with a saved draft");
 
   await page.evaluate(() => document.getElementById("composer").remove());
-  const left = await page.evaluate(() => document.querySelectorAll("[data-claude-web-doc-filled], [data-claude-web-next-doc-filled]").length);
+  const left = await page.evaluate(() => document.querySelectorAll("[data-claude-web-doc-filled]").length);
   assert.strictEqual(left, 0, "no marks left once the composer has gone");
   await page.close();
 });
