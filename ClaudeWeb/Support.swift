@@ -60,6 +60,38 @@ enum AppSettings {
     }
 }
 
+// MARK: - Content rule lists
+
+/// WebKit keeps compiled content rule lists between launches, and compiling one is slow. This reuses the
+/// stored list when the rules are the same as when it was last compiled, so a launch doesn't wait for it.
+@MainActor
+enum ContentRuleLists {
+    static func load(
+        identifier: String, json: String, completion: @escaping (WKContentRuleList?, Error?) -> Void
+    ) {
+        let store = WKContentRuleListStore.default()!
+        let compiledKey = "ContentRuleList.\(identifier)"
+        let compile = {
+            store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: json) { list, error in
+                UserDefaults.standard.set(list == nil ? nil : json, forKey: compiledKey)
+                completion(list, error)
+            }
+        }
+        guard UserDefaults.standard.string(forKey: compiledKey) == json else {
+            compile()
+            return
+        }
+        // Gone or unreadable (an iOS update can change the format): compile it again.
+        store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in
+            if let list {
+                completion(list, nil)
+            } else {
+                compile()
+            }
+        }
+    }
+}
+
 // MARK: - Device
 
 enum DeviceInfo {

@@ -163,9 +163,7 @@ final class BlockList {
             completion(nil)
             return
         }
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: Self.ruleListIdentifier, encodedContentRuleList: json
-        ) { list, error in
+        ContentRuleLists.load(identifier: Self.ruleListIdentifier, json: json) { list, error in
             if let error {
                 DebugLog.shared.error("Tracker blocking", "Couldn't install the block list", details: error.localizedDescription)
             }

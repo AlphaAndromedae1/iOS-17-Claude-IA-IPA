@@ -113,8 +113,14 @@ final class WebViewController: UIViewController {
         // style fix and tracker blocking.
         let firstPage = restoredPage() ?? Self.homeURL
         // A cache clean-up, if one is due, runs before the page loads, so nothing it's using goes.
-        CacheJanitor.cleanIfNeeded { [weak self] _ in
+        let started = Date()
+        CacheJanitor.cleanIfNeeded { [weak self] cleared in
             self?.installContentRules { [weak self] in
+                DebugLog.shared.info(
+                    "App", "Ready to load the first page",
+                    details: "\(Int(Date().timeIntervalSince(started) * 1000)) ms after opening, spent on the storage "
+                        + "check" + (cleared ? " (it cleared the cache this time)" : "") + " and the block lists."
+                )
                 self?.load(firstPage)
             }
         }

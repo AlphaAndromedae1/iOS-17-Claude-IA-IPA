@@ -30,11 +30,14 @@ enum CacheJanitor {
     ]
 
     private static let lastCleanedKey = "CacheJanitor.LastCleaned"
+    private static let measuredSizeKey = "CacheJanitor.MeasuredSize"
     private static var lastChecked: Date?
     private static var cleaning = false
 
-    /// The size measured most recently, for Settings. Nil until something has measured it.
-    private(set) static var lastMeasuredSize: Int64?
+    /// The size measured most recently, kept between launches. Nil until something has measured it.
+    static var lastMeasuredSize: Int64? {
+        (UserDefaults.standard.object(forKey: measuredSizeKey) as? NSNumber)?.int64Value
+    }
 
     static var lastCleaned: Date? {
         UserDefaults.standard.object(forKey: lastCleanedKey) as? Date
@@ -56,20 +59,36 @@ enum CacheJanitor {
             return
         }
         lastChecked = Date()
-        measure { size in
-            let age = lastCleaned.map { Date().timeIntervalSince($0) } ?? .infinity
-            if size > sizeLimit {
-                clean(reason: "The app's data had reached \(format(size)), over the \(format(sizeLimit)) limit") {
-                    completion(true)
-                }
-            } else if age > maxAge {
-                clean(reason: lastCleaned == nil ? "It had never been cleared" : "It was last cleared over a week ago") {
-                    completion(true)
-                }
-            } else {
-                completion(false)
+        // Decide from the last measurement, so opening the app doesn't wait while the folders are added
+        // up, then measure again in the background for next time. Only the very first check waits.
+        if let saved = lastMeasuredSize {
+            if !cleanIfOver(size: saved, completion: completion) {
+                measure { _ in }
+            }
+        } else {
+            measure { size in
+                _ = cleanIfOver(size: size, completion: completion)
             }
         }
+    }
+
+    /// Starts a clean if `size` is over the limit or the last one was too long ago; says whether it did.
+    private static func cleanIfOver(size: Int64, completion: @escaping (_ cleared: Bool) -> Void) -> Bool {
+        let age = lastCleaned.map { Date().timeIntervalSince($0) } ?? .infinity
+        if size > sizeLimit {
+            clean(reason: "The app's data had reached \(format(size)), over the \(format(sizeLimit)) limit") {
+                completion(true)
+            }
+            return true
+        }
+        if age > maxAge {
+            clean(reason: lastCleaned == nil ? "It had never been cleared" : "It was last cleared over a week ago") {
+                completion(true)
+            }
+            return true
+        }
+        completion(false)
+        return false
     }
 
     /// Clears everything in `clearableTypes`, the app's own download cache and old temporary files,
@@ -104,7 +123,7 @@ enum CacheJanitor {
         DispatchQueue.global(qos: .utility).async {
             let size = folders.reduce(Int64(0)) { $0 + folderSize($1) }
             Task { @MainActor in
-                lastMeasuredSize = size
+                UserDefaults.standard.set(NSNumber(value: size), forKey: measuredSizeKey)
                 completion(size)
             }
         }

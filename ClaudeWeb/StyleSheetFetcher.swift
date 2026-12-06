@@ -27,9 +27,7 @@ enum StyleFixRules {
             completion(nil)
             return
         }
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: identifier, encodedContentRuleList: json
-        ) { list, error in
+        ContentRuleLists.load(identifier: identifier, json: json) { list, error in
             if let error {
                 DebugLog.shared.error(
                     "Style fix", "Couldn't install the iOS 17 style fix rules",
