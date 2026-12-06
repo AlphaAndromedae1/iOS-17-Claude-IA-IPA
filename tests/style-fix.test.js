@@ -56,6 +56,29 @@ test("CSS the page adds itself has :has() turned off, and nothing is renamed twi
   await page.close();
 });
 
+test("in a list of selectors, only the :has() ones are taken out", async () => {
+  const GREEN = "rgb(0, 128, 0)";
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}">
+           <style>.from-style, .x:has(.y) { color: rgb(0, 128, 0); }</style>
+           <p class="from-file" id="file">file</p><p class="from-style" id="style">style</p>
+           <p class="from-script" id="script">script</p><p class="[a,b]" id="escaped">escaped</p>`,
+    sheets: { [SHEET]: ".from-file, .x:has(.y), .\\[a\\,b\\], :is(.z, .w:has(.v)) { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  const result = await page.evaluate(() => {
+    const sheet = document.querySelector("style:not([data-claude-web-fixed])").sheet;
+    sheet.insertRule(".from-script, .x:has(.y) { color: rgb(0, 128, 0); }", sheet.cssRules.length);
+    const color = (id) => getComputedStyle(document.getElementById(id)).color;
+    return { colors: ["file", "style", "script", "escaped"].map(color), sheet: Array.from(sheet.cssRules, (r) => r.cssText).join(" ") };
+  });
+  assert.deepStrictEqual(result.colors, [GREEN, GREEN, GREEN, GREEN], "file, <style>, insertRule, escaped comma");
+  // The page's own <style> keeps its text; what WebKit uses is its parsed rules, checked here.
+  const copies = await page.evaluate(() => Array.from(document.querySelectorAll("style[data-claude-web-fixed]"), (s) => s.textContent).join(" "));
+  assert.doesNotMatch(result.sheet + copies, HAS);
+  await page.close();
+});
+
 test("the message box placeholder hides once there's text, with :has() still off", async () => {
   // composer.css holds claude.ai's own rules for this, taken from its style sheet.
   const rules = fs.readFileSync(path.join(__dirname, "fixtures", "composer.css"), "utf8");

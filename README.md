@@ -54,7 +54,9 @@ comes from:
 - rules added by the page's scripts (`insertRule`, `replace`, `replaceSync`)
 
 WebKit then has no `:has()` selectors to re-check, as in a browser without `:has()` support. Some
-visual touches that rely on `:has()` won't appear, but the page doesn't crash.
+visual touches that rely on `:has()` won't appear, but the page doesn't crash. Where a rule lists other
+selectors alongside a `:has()` one (`button, .card:has(a) { … }`), only the `:has()` one is taken out,
+because WebKit drops a whole rule over one selector it doesn't know.
 
 The message box is the exception: claude.ai hides its placeholder ("Type / for commands") with
 `:has()` once you type, so the script marks the elements those rules were looking for with plain

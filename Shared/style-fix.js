@@ -156,11 +156,55 @@
       css = css.split(":has(+" + EDITOR + " " + mirror.test + ")").join(":is(" + attribute + " > *)")
         .split(":has(" + mirror.test + ")").join(attribute);
     });
+    var kept = keepSelectorsWithoutHas(css);
+    css = kept.css;
+    hasCount += kept.count;
     css = css.replace(HAS, function () {
       hasCount++;
       return ":-claude-web-unsupported-has(";
     });
     return { css: css, count: count, hasCount: hasCount };
+  }
+
+  // One selector WebKit doesn't know makes it drop the whole rule, so renaming the :has() in a list such
+  // as "button, .card:has(a) { ... }" would lose "button" too. Where a rule lists selectors without :has()
+  // as well, take only the :has() ones out. A rule left with none is renamed in rewrite(), as before.
+  function keepSelectorsWithoutHas(css) {
+    var out = "", done = 0, count = 0, match;
+    var finder = /:has\(/gi;
+    while ((match = finder.exec(css))) {
+      var start = Math.max(css.lastIndexOf("{", match.index), css.lastIndexOf("}", match.index),
+        css.lastIndexOf(";", match.index)) + 1;
+      var end = css.indexOf("{", match.index);
+      if (end === -1) break;
+      finder.lastIndex = end;
+      var prelude = css.slice(start, end);
+      if (start < done || /^\s*@|["']/.test(prelude)) continue;  // at-rules and quoted text: leave to the rename
+      var selectors = splitSelectors(prelude);
+      var kept = selectors.filter(function (selector) { return !/:has\(/i.test(selector); });
+      if (kept.length === 0) continue;
+      out += css.slice(done, start) + kept.join(",");
+      done = end;
+      count += selectors.length - kept.length;
+    }
+    return { css: out + css.slice(done), count: count };
+  }
+
+  // "a, b:is(c, d)" -> ["a", " b:is(c, d)"]: splits at commas outside brackets, skipping escaped characters.
+  function splitSelectors(list) {
+    var parts = [], depth = 0, from = 0;
+    for (var i = 0; i < list.length; i++) {
+      var c = list.charAt(i);
+      if (c === "\\") i++;
+      else if (c === "(" || c === "[") depth++;
+      else if (c === ")" || c === "]") depth--;
+      else if (c === "," && depth === 0) {
+        parts.push(list.slice(from, i));
+        from = i + 1;
+      }
+    }
+    parts.push(list.slice(from));
+    return parts;
   }
 
   function needsRewrite(css) {
@@ -291,10 +335,19 @@
       var rule = rules[i];
       HAS.lastIndex = 0;
       if (typeof rule.selectorText === "string" && HAS.test(rule.selectorText)) {
+        // Keep the selectors that don't use :has(), as rewrite() does; if none do, or WebKit won't take the
+        // shorter list, swap the rule for an inert one.
+        var selectors = splitSelectors(rule.selectorText);
+        var kept = selectors.filter(function (selector) { return !/:has\(/i.test(selector); });
+        try { if (kept.length) rule.selectorText = kept.join(","); } catch (e) {}
         try {
-          group.deleteRule(i);
-          group.insertRule("@media not all {}", i);
-          result.hasCount++;
+          if (/:has\(/i.test(rule.selectorText)) {
+            group.deleteRule(i);
+            group.insertRule("@media not all {}", i);
+            result.hasCount++;
+          } else {
+            result.hasCount += selectors.length - kept.length;
+          }
         } catch (e) {}
       } else if (rule.cssRules) {
         disableHasRules(rule, result);  // inside @media, @supports, @layer or a nested rule
