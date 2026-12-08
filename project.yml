@@ -10,8 +10,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.8.6"
-    CURRENT_PROJECT_VERSION: "18"
+    MARKETING_VERSION: "1.8.7"
+    CURRENT_PROJECT_VERSION: "19"
     SWIFT_VERSION: "5.0"
 
 targets:

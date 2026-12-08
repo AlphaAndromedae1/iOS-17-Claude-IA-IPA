@@ -54,8 +54,12 @@ static NSString *ScriptSource(void) {
             @"    }\n"
             @"  };\n"
             @"})();\n", kMessageHandlerName];
+        // Runs in every frame of a page whose top-level site is Claude's (the frame's own site can be
+        // another), the same pages where the rule list blocks the style sheets (if-domain).
         source = [NSString stringWithFormat:
-            @"if (/(^|\\.)(claude\\.ai|claude\\.com|anthropic\\.com)$/i.test(location.hostname)) {\n%@\n%@\n}\n",
+            @"if (/^https:\\/\\/([^\\/:]+\\.)?(claude\\.ai|claude\\.com|anthropic\\.com)([:\\/]|$)/i.test("
+            @"location.ancestorOrigins && location.ancestorOrigins.length"
+            @" ? location.ancestorOrigins[location.ancestorOrigins.length - 1] : location.href)) {\n%@\n%@\n}\n",
             host, styleFix];
     });
     return source;
@@ -64,7 +68,7 @@ static NSString *ScriptSource(void) {
 static WKUserScript *MakeUserScript(void) {
     return [[WKUserScript alloc] initWithSource:ScriptSource()
                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-                               forMainFrameOnly:YES];
+                               forMainFrameOnly:NO];
 }
 
 // Blocks style sheets from Claude's servers, only on pages from Claude's sites (if-domain is the
@@ -88,7 +92,8 @@ static NSString *RuleListJSON(void) {
 #pragma mark - Downloading style sheets the page can't read
 
 // When the page isn't allowed to read a style sheet (no CORS headers), style-fix.js asks here.
-// Only https files on Claude's own domains are fetched, with the page's cookies and user agent.
+// Only .css files on Claude's own domains are fetched, for Claude's own pages, with the page's
+// cookies and user agent.
 @interface ClaudeWebStyleSheetFetcher : NSObject <WKScriptMessageHandlerWithReply>
 @end
 
@@ -100,7 +105,10 @@ static NSString *RuleListJSON(void) {
     NSDictionary *body = [message.body isKindOfClass:NSDictionary.class] ? message.body : nil;
     NSString *address = [body[@"url"] isKindOfClass:NSString.class] ? body[@"url"] : nil;
     NSURL *url = address ? [NSURL URLWithString:address] : nil;
-    if (!url || ![url.scheme.lowercaseString isEqualToString:@"https"] || !IsClaudeHost(url.host)) {
+    // Every page in Safari can send this, and the request carries Claude's cookies: answer only
+    // Claude's own pages, and only for style sheets, so no other site can read the API through it.
+    if (!url || ![url.scheme.lowercaseString isEqualToString:@"https"] || !IsClaudeHost(url.host)
+        || ![url.path.lowercaseString hasSuffix:@".css"] || !IsClaudeHost(message.frameInfo.securityOrigin.host)) {
         replyHandler(nil, @"Only Claude's own style sheets can be fetched");
         return;
     }

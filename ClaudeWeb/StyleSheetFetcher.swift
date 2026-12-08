@@ -44,8 +44,8 @@ enum StyleFixRules {
 /// The page script downloads claude.ai's style sheets itself, but browsers only let a page read a
 /// file from another server if that server allows it (CORS). When it doesn't, the script asks the
 /// app, which isn't bound by that rule, to download the file. It sends the page's cookies and user
-/// agent so the request looks like the page's own. Only https files on Claude's own domains are
-/// fetched.
+/// agent so the request looks like the page's own. Only .css files on Claude's own domains are
+/// fetched, and only for Claude's own pages.
 ///
 /// The script also reports each sheet it had to fix, which Settings > Copy Diagnostics lists.
 @MainActor
@@ -142,9 +142,14 @@ final class StyleSheetFetcher: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
 
-        guard let string = body["url"] as? String,
+        // Any frame can send this, an artifact included, and the request carries claude.ai's cookies:
+        // answer only Claude's own pages, and only for style sheets, so nothing else can read the API.
+        let frameHost = message.frameInfo.securityOrigin.host.lowercased()
+        guard StyleFixRules.hosts.contains(where: { frameHost == $0 || frameHost.hasSuffix("." + $0) }),
+              let string = body["url"] as? String,
               let url = URL(string: string),
               url.scheme == "https",
+              url.path.lowercased().hasSuffix(".css"),
               let host = url.host?.lowercased(),
               LinkRouter.isAppHost(host) else {
             replyHandler(nil, "Only Claude's own style sheets can be fetched")

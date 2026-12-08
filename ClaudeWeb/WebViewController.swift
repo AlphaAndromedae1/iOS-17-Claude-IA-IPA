@@ -148,13 +148,14 @@ final class WebViewController: UIViewController {
     private func installUserScripts(on content: WKUserContentController) {
         content.removeAllUserScripts()
         guard !addOnsDisabled else { return }
-        func add(_ source: String, _ time: WKUserScriptInjectionTime) {
-            content.addUserScript(WKUserScript(source: source, injectionTime: time, forMainFrameOnly: true))
+        func add(_ source: String, _ time: WKUserScriptInjectionTime, mainFrameOnly: Bool = true) {
+            content.addUserScript(WKUserScript(source: source, injectionTime: time, forMainFrameOnly: mainFrameOnly))
         }
         if AppSettings.styleFixEnabled {
             if let styleFix = PageScripts.styleFix {
-                // First, so it's watching before the page's first style sheet arrives.
-                add(styleFix, .atDocumentStart)
+                // First, so it's watching before the page's first style sheet arrives. In every frame:
+                // claude.ai can draw the app inside a frame, where its style sheets are blocked too.
+                add(styleFix, .atDocumentStart, mainFrameOnly: false)
             } else {
                 DebugLog.shared.error(
                     "Style fix", "style-fix.js is missing from the app",
