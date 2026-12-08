@@ -164,9 +164,11 @@ final class WebViewController: UIViewController {
                 )
             }
         }
-        add(PageScripts.errorReporter, .atDocumentStart)
-        add(PageScripts.networkObserver, .atDocumentStart)
-        add(PageScripts.pageColors, .atDocumentEnd)
+        if AppSettings.pageScriptsEnabled {
+            add(PageScripts.errorReporter, .atDocumentStart)
+            add(PageScripts.networkObserver, .atDocumentStart)
+            add(PageScripts.pageColors, .atDocumentEnd)
+        }
     }
 
     /// After a switch in Settings > Blocking changes: reinstall scripts and rules, then reload.
@@ -474,6 +476,14 @@ final class WebViewController: UIViewController {
                     self?.applyBlockingSettings()
                 }
             ),
+            pageScripts: .init(
+                isOn: { AppSettings.pageScriptsEnabled },
+                set: { [weak self] on in
+                    AppSettings.pageScriptsEnabled = on
+                    DebugLog.shared.info("Settings", "Page scripts turned \(on ? "on" : "off")")
+                    self?.applyBlockingSettings()
+                }
+            ),
             loadTestPage: { [weak self] in self?.loadTestPage() },
             reloadWithoutAddOns: { [weak self] in self?.reloadWithoutAddOns() },
             clearCache: { [weak self] in self?.clearCache() },
@@ -520,6 +530,8 @@ final class WebViewController: UIViewController {
                 + (addOnsDisabled ? "off for this session" : "on"),
             "Style sheets loaded through the iOS 17 fix: \(styleSheetFetcher.loadedSheets), fixed: "
                 + (styleSheetFetcher.fixedSheets.isEmpty ? "none" : styleSheetFetcher.fixedSheets.joined(separator: ", ")),
+            "iOS 17 style fix: \(AppSettings.styleFixEnabled ? "on" : "off")"
+                + ", page scripts: \(AppSettings.pageScriptsEnabled ? "on" : "off")",
             "Tracker blocking: \(blockList.isEnabled ? "on" : "off"), \(blockList.hosts.count) addresses",
             "Current page: " + (webView.url?.host ?? webView.url?.scheme ?? "none"),
             "App data: " + (CacheJanitor.lastMeasuredSize.map(CacheJanitor.format) ?? "not measured yet")

@@ -45,7 +45,14 @@ enum AppInfo {
 /// Switches in Settings. Tracker blocking lives on `BlockList`.
 enum AppSettings {
     private static let styleFixKey = "StyleFixEnabled"
+    private static let pageScriptsKey = "PageScriptsEnabled"
     private static let autoClearCacheKey = "AutoClearCache"
+
+    /// The app's extra page scripts (Debug Log errors, Privacy Report, page colours). On unless turned off.
+    static var pageScriptsEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: pageScriptsKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: pageScriptsKey) }
+    }
 
     /// Clear the cache when it gets big or old (see `CacheJanitor`). On unless turned off.
     static var autoClearCache: Bool {
