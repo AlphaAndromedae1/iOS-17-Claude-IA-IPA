@@ -131,6 +131,25 @@ final class StyleSheetFetcher: NSObject, WKScriptMessageHandlerWithReply {
             return
         }
 
+        if let check = body["check"] as? String {
+            func number(_ key: String) -> Int { (body[key] as? NSNumber)?.intValue ?? 0 }
+            let missing = body["missing"] as? [String] ?? []
+            let details = "Claude style sheet links: \(number("links")), without a corrected copy: "
+                + (missing.isEmpty ? "none" : missing.joined(separator: ", "))
+                + "\nCorrected copies in the page: \(number("copies")), in use: \(number("inUse")), "
+                + "rules: \(number("rules")), media: \((body["media"] as? [String] ?? []).joined(separator: ", "))"
+                + "\nCopies made since the page opened: \(number("made"))"
+                + "\nStyle sheets in the page: \(number("sheets")), constructed: \(number("adopted")), "
+                + "frames: \(number("frames"))\nFont: \(body["font"] as? String ?? "")"
+            if missing.isEmpty && number("inUse") == number("copies") {
+                DebugLog.shared.info("Style fix", "Checked \(check)", details: details)
+            } else {
+                DebugLog.shared.warning("Style fix", "Styles missing on \(check)", details: details)
+            }
+            replyHandler(nil, nil)
+            return
+        }
+
         if let seen = body["seen"] as? String {
             let address = seen.components(separatedBy: "?")[0]
             DebugLog.shared.info(

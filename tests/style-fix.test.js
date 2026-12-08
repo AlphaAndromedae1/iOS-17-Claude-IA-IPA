@@ -79,6 +79,31 @@ test("in a list of selectors, only the :has() ones are taken out", async () => {
   await page.close();
 });
 
+test("a corrected copy the page removes is put back", async () => {
+  const OTHER = SHEET.replace("test.css", "other.css");
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" id="a"><link rel="stylesheet" href="${OTHER}" id="b">
+           <p class="ok" id="ok">ok</p><p class="blue" id="blue">blue</p>`,
+    sheets: { [SHEET]: CRASHING_CSS, [OTHER]: ".blue { color: rgb(0, 0, 255); }" },
+  });
+  await sheetsDone(page, 2);
+  const colors = () => page.evaluate(() => ["ok", "blue"].map((id) => getComputedStyle(document.getElementById(id)).color));
+  assert.deepStrictEqual(await colors(), ["rgb(0, 128, 0)", "rgb(0, 0, 255)"]);
+
+  // The page rebuilds its <head>: one copy removed while its link stays, the other link taken out and put back alone.
+  await page.evaluate(() => {
+    document.querySelector("style[data-claude-web-fixed$='test.css']").remove();
+    const other = document.getElementById("b");
+    document.querySelector("style[data-claude-web-fixed$='other.css']").remove();
+    other.remove();
+    document.head.appendChild(other);
+  });
+  await sheetsDone(page, 4);
+  assert.deepStrictEqual(await colors(), ["rgb(0, 128, 0)", "rgb(0, 0, 255)"], "both copies back");
+  assert.strictEqual(await page.evaluate(() => document.querySelectorAll("style[data-claude-web-fixed]").length), 2);
+  await page.close();
+});
+
 test("the message box placeholder hides once there's text, with :has() still off", async () => {
   // composer.css holds claude.ai's own rules for this, taken from its style sheet.
   const rules = fs.readFileSync(path.join(__dirname, "fixtures", "composer.css"), "utf8");

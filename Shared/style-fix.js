@@ -240,18 +240,27 @@
     var nonce = link.nonce || pageNonce();
     if (nonce) style.setAttribute("nonce", nonce);
     style.textContent = css;
+    style.__claudeWebLink = link;
     if (link.parentNode) {
       link.parentNode.insertBefore(style, link.nextSibling);
     } else {
       (document.head || document.documentElement).appendChild(style);
     }
-    if (style.sheet) return "style";
+    if (style.sheet) return style;
     // The page's Content Security Policy refused the <style>; constructed sheets aren't subject to it.
     style.remove();
     var sheet = new CSSStyleSheet(media ? { media: media } : undefined);
     sheet.replaceSync(css);
     document.adoptedStyleSheets = document.adoptedStyleSheets.concat([sheet]);
-    return "constructed";
+    return sheet;
+  }
+
+  // Whether the corrected copy of this link's style sheet is still in the page. The page can remove it
+  // (or take the link out and put it back) when it rebuilds its <head>; the link is then fixed again.
+  function hasCopy(link) {
+    var copy = link.__claudeWebCopy;
+    if (!copy) return false;
+    return copy.nodeType ? copy.isConnected : document.adoptedStyleSheets.indexOf(copy) !== -1;
   }
 
   function dispatch(link, type) {
@@ -271,32 +280,68 @@
     });
   }
 
+  var copiesMade = 0;
   function takeOver(link) {
-    if (link.__claudeWebStyleFix || !isStyleSheetLink(link)) return;
-    link.__claudeWebStyleFix = true;
+    if (!link.isConnected || link.__claudeWebPending || hasCopy(link) || !isStyleSheetLink(link)) return;
     var url = ownURL(link);
     if (!url) {
       // Not covered by the fix; noted in the debug log in case it's where a crash comes from.
-      if (link.href) report({ seen: link.href });
+      if (link.href && !link.__claudeWebSeen) report({ seen: link.href });
+      link.__claudeWebSeen = true;
       return;
     }
 
+    link.__claudeWebPending = true;
     var held = document.readyState !== "complete";
     if (held) hide();
     getText(url.href).then(function (css) {
       if (typeof css !== "string") throw new Error("No text came back");
       forget(url.href);
       var result = fix(css, url.href);
-      var how = insert(link, result.css);
-      report({ fixed: url.href, count: result.count, hasCount: result.hasCount, how: how });
+      var copy = insert(link, result.css);
+      link.__claudeWebCopy = copy;
+      copiesMade++;
+      report({ fixed: url.href, count: result.count, hasCount: result.hasCount, how: copy.nodeType ? "style" : "constructed" });
       dispatch(link, "load");
     }).catch(function (error) {
       report({ failed: url.href, error: String((error && error.message) || error) });
       dispatch(link, "error");
     }).then(function () {
+      link.__claudeWebPending = false;
       if (held) show();
     });
   }
+
+  // For the debug log, once the page has settled: whether the corrected copies are in the page and in
+  // use, so a page that still looks unstyled shows why.
+  window.addEventListener("load", function () {
+    setTimeout(function () {
+      try {
+        var links = Array.prototype.filter.call(document.querySelectorAll("link"), function (link) {
+          return isStyleSheetLink(link) && ownURL(link);
+        });
+        var copies = document.querySelectorAll("style[data-claude-web-fixed]");
+        var inUse = 0, rules = 0, media = {};
+        for (var i = 0; i < copies.length; i++) {
+          var sheet = copies[i].sheet;
+          if (sheet && !sheet.disabled) inUse++;
+          rules += sheet ? sheet.cssRules.length : 0;
+          media[copies[i].getAttribute("media") || "all"] = true;
+        }
+        report({
+          check: (window === window.top ? "Page " : "Frame ") + location.host + location.pathname,
+          links: links.length,
+          missing: links.filter(function (link) { return !hasCopy(link); }).map(function (link) {
+            return (link.getAttribute("href") || "").split("?")[0].split("/").pop();
+          }),
+          copies: copies.length, inUse: inUse, rules: rules, media: Object.keys(media),
+          made: copiesMade, adopted: document.adoptedStyleSheets.length, sheets: document.styleSheets.length,
+          frames: document.querySelectorAll("iframe").length,
+          font: document.body ? getComputedStyle(document.body).fontFamily.slice(0, 60) : "",
+        });
+      } catch (e) {}
+    }, 8000);
+  });
 
   // CSS that the page puts in <style> elements or adds from its scripts. Counted and reported
   // every couple of seconds rather than one message per rule.
@@ -472,8 +517,10 @@
           scan(record.addedNodes[j]);
           composer = composer || holdsEditorState(record.addedNodes[j]);
         }
-        for (var k = 0; k < record.removedNodes.length && !composer; k++) {
-          composer = holdsEditorState(record.removedNodes[k]);
+        for (var k = 0; k < record.removedNodes.length; k++) {
+          var removed = record.removedNodes[k];
+          if (removed.__claudeWebLink) takeOver(removed.__claudeWebLink);  // a copy taken out of the page
+          composer = composer || holdsEditorState(removed);
         }
       }
     }
