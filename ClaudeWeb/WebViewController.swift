@@ -295,13 +295,24 @@ final class WebViewController: UIViewController {
 
     // MARK: - App state
 
+    /// iOS suspends the app within seconds of this and runs no code until it's opened again, so this is
+    /// the last chance to leave it light: the page's memory cache goes now, the log is saved, and the
+    /// address is remembered for the next launch.
     @objc private func appDidEnterBackground() {
         rememberCurrentPage()
         DebugLog.shared.save()
+        emptyMemoryCaches()
     }
 
     /// Gives back what memory the app can without affecting the page: WebKit's in-memory cache
     /// and the in-memory part of the URL cache. Nothing on disk is touched, so sign-in stays.
+    private func emptyMemoryCaches() {
+        let capacity = URLCache.shared.memoryCapacity
+        URLCache.shared.memoryCapacity = 0  // drops what it holds in memory; the disk part stays
+        URLCache.shared.memoryCapacity = capacity
+        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
+    }
+
     @objc private func memoryWarning() {
         // iOS often sends several in a row; one clear-out every half minute is plenty.
         let now = Date()
@@ -310,11 +321,7 @@ final class WebViewController: UIViewController {
             return
         }
         lastMemoryRelief = now
-
-        let capacity = URLCache.shared.memoryCapacity
-        URLCache.shared.memoryCapacity = 0  // drops what it holds in memory; the disk part stays
-        URLCache.shared.memoryCapacity = capacity
-        WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast) {}
+        emptyMemoryCaches()
 
         DebugLog.shared.warning(
             "App", "iOS reported low memory",
@@ -329,7 +336,7 @@ final class WebViewController: UIViewController {
             guard let self else { return }
             if self.reloadWhenActive {
                 self.reloadWhenActive = false
-                self.load(self.webView.url ?? Self.homeURL)
+                self.reloadPage()  // not the URL it had: after the Troubleshoot test page that's about:blank
             } else if cleared {
                 self.reloadPage()
             }
@@ -339,7 +346,8 @@ final class WebViewController: UIViewController {
     /// Reopen the conversation you were in, like Safari reopening its tab.
     private func rememberCurrentPage() {
         guard let url = webView.url, url.host?.lowercased() == "claude.ai" else { return }
-        if url.path.hasPrefix("/chat/") || url.path.hasPrefix("/project/") {
+        // Claude Code sessions (/code/) are remembered as well.
+        if url.path.hasPrefix("/chat/") || url.path.hasPrefix("/project/") || url.path.hasPrefix("/code/") {
             UserDefaults.standard.set(url.absoluteString, forKey: Self.lastPageKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.lastPageKey)

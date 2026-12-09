@@ -118,7 +118,7 @@ test("a corrected copy follows its link when the page switches the link's media 
   await page.close();
 });
 
-test("the page check names corrected copies that are switched off", async () => {
+test("the page check does not name a copy switched off because its link is too", async () => {
   const page = await openPage(browser, {
     html: `<link rel="stylesheet" href="${SHEET}" media="not all"><p class="ok">ok</p>`,
     sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
@@ -126,8 +126,148 @@ test("the page check names corrected copies that are switched off", async () => 
   await sheetsDone(page, 1);
   await page.waitForFunction(() => window.__reports.some((r) => r.check), null, { timeout: 20000 });
   const check = await page.evaluate(() => window.__reports.find((r) => r.check));
-  assert.deepStrictEqual(check.off, ["test.css"]);
+  assert.deepStrictEqual(check.off, []);
   assert.deepStrictEqual(check.mismatched, []);
+  await page.close();
+});
+
+test("the page check names a copy switched off while its link is on", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}"><p class="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  await page.evaluate(() => document.querySelector("style[data-claude-web-fixed]").setAttribute("media", "not all"));
+  await page.waitForFunction(() => window.__reports.some((r) => r.check), null, { timeout: 20000 });
+  const check = await page.evaluate(() => window.__reports.find((r) => r.check));
+  assert.deepStrictEqual(check.off, ["test.css"]);
+  assert.deepStrictEqual(check.mismatched, ["test.css"]);
+  await page.close();
+});
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const OTHER = SHEET.replace("test.css", "other.css");
+const NEW = SHEET.replace("test.css", "new.css");
+
+test("a corrected copy goes once the page takes its link out", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" id="a"><link rel="stylesheet" href="${OTHER}" id="b">
+           <p class="ok" id="ok">ok</p><p class="blue" id="blue">blue</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }", [OTHER]: ".blue { color: rgb(0, 0, 255); }" },
+  });
+  await sheetsDone(page, 2);
+  await page.evaluate(() => document.getElementById("a").remove());
+  await page.waitForFunction(() => document.querySelectorAll("style[data-claude-web-fixed]").length === 1, null, { timeout: 5000 });
+  const result = await page.evaluate(() => ({
+    copies: document.querySelectorAll("style[data-claude-web-fixed]").length,
+    ok: getComputedStyle(document.getElementById("ok")).color,
+    blue: getComputedStyle(document.getElementById("blue")).color,
+  }));
+  assert.strictEqual(result.copies, 1, "only the copy whose link is still there");
+  assert.notStrictEqual(result.ok, "rgb(0, 128, 0)", "the removed sheet's rules stop applying");
+  assert.strictEqual(result.blue, "rgb(0, 0, 255)");
+  await page.close();
+});
+
+test("a link the page takes out and puts back in the same change keeps its copy", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" id="a"><p class="ok" id="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  await page.evaluate(() => { const a = document.getElementById("a"); a.remove(); document.head.appendChild(a); });
+  await wait(1500);
+  const result = await page.evaluate(() => ({
+    copies: document.querySelectorAll("style[data-claude-web-fixed]").length,
+    ok: getComputedStyle(document.getElementById("ok")).color,
+  }));
+  assert.strictEqual(result.copies, 1);
+  assert.strictEqual(result.ok, "rgb(0, 128, 0)");
+  await page.close();
+});
+
+test("a link the page gives a new address gets a copy of that address", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" id="a"><p class="ok" id="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }", [NEW]: ".ok { color: rgb(255, 0, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  await page.evaluate(() => { document.getElementById("a").href = "https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/new.css"; });
+  await page.waitForFunction(() => getComputedStyle(document.getElementById("ok")).color === "rgb(255, 0, 0)", null, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelectorAll("style[data-claude-web-fixed]").length === 1, null, { timeout: 5000 });
+  const copies = await page.evaluate(() => document.querySelectorAll("style[data-claude-web-fixed]").length);
+  assert.strictEqual(copies, 1, "the copy of the old address goes");
+  await page.close();
+});
+
+test("a replacement at the same address that loads slowly still has no unstyled gap", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" id="a"><p class="ok" id="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  // The replacement's download takes 2.5 s, as it can on a phone's network. Playwright tries the newest route first.
+  await page.route(SHEET, async (route) => {
+    if (route.request().resourceType() === "stylesheet") return route.abort();  // the app's content rule
+    await wait(2500);
+    return route.fulfill({
+      contentType: "text/css",
+      body: ".ok { color: rgb(0, 128, 0); }",
+      headers: { "access-control-allow-origin": "https://claude.ai", "cache-control": "no-store" },
+    });
+  });
+  await page.evaluate(() => {
+    const a = document.getElementById("a");
+    const replacement = document.createElement("link");
+    replacement.rel = "stylesheet";
+    replacement.href = a.href;
+    replacement.id = "b";
+    a.replaceWith(replacement);
+  });
+  await wait(1500);
+  const during = await page.evaluate(() => getComputedStyle(document.getElementById("ok")).color);
+  assert.strictEqual(during, "rgb(0, 128, 0)", "still styled while the replacement is downloading");
+
+  await page.waitForFunction(() => {
+    const copy = document.querySelector("style[data-claude-web-fixed]");
+    return !!copy && !!copy.__claudeWebLink && copy.__claudeWebLink.id === "b";
+  }, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll("style[data-claude-web-fixed]").length === 1, null, { timeout: 5000 });
+  const after = await page.evaluate(() => ({
+    copies: document.querySelectorAll("style[data-claude-web-fixed]").length,
+    ok: getComputedStyle(document.getElementById("ok")).color,
+  }));
+  assert.strictEqual(after.copies, 1, "the old copy goes once the new one is in");
+  assert.strictEqual(after.ok, "rgb(0, 128, 0)");
+  await page.close();
+});
+
+test("a link replaced by one at the same address keeps its styles without a gap", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" id="a"><p class="ok" id="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  const straightAway = await page.evaluate(() => {
+    const a = document.getElementById("a");
+    const replacement = document.createElement("link");
+    replacement.rel = "stylesheet";
+    replacement.href = a.href;
+    replacement.id = "b";
+    a.replaceWith(replacement);
+    return getComputedStyle(document.getElementById("ok")).color;
+  });
+  assert.strictEqual(straightAway, "rgb(0, 128, 0)", "styled at once, before the replacement's copy loads");
+  await page.waitForFunction(() => {
+    const copies = document.querySelectorAll("style[data-claude-web-fixed]");
+    return copies.length === 1 && copies[0].__claudeWebLink && copies[0].__claudeWebLink.id === "b";
+  }, null, { timeout: 5000 });
+  const result = await page.evaluate(() => ({
+    copies: document.querySelectorAll("style[data-claude-web-fixed]").length,
+    ok: getComputedStyle(document.getElementById("ok")).color,
+  }));
+  assert.strictEqual(result.copies, 1);
+  assert.strictEqual(result.ok, "rgb(0, 128, 0)");
   await page.close();
 });
 

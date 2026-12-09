@@ -215,7 +215,7 @@
   // (or take the link out and put it back) when it rebuilds its <head>; the link is then fixed again.
   function hasCopy(link) {
     var copy = link.__claudeWebCopy;
-    if (!copy) return false;
+    if (!copy || link.__claudeWebHref !== link.href) return false;
     return copy.nodeType ? copy.isConnected : document.adoptedStyleSheets.indexOf(copy) !== -1;
   }
 
@@ -251,8 +251,47 @@
     }
   }
 
+  // A copy stays while its link is in the page, and a moment after it leaves, so a link the page puts back, or
+  // replaces with one at the same address, is never unstyled. Then the copy goes; otherwise its rules keep applying.
+  var RETIRE_DELAY = 1000;
+  function retire(link, copy) {
+    var address = link.__claudeWebHref;
+    function check() {
+      if (link.isConnected && link.__claudeWebCopy === copy) return;
+      // Still downloading its new copy, or a replacement at the same address is: keep this one until then.
+      if (loadingFor(link, address)) return setTimeout(check, RETIRE_DELAY);
+      if (link.__claudeWebCopy === copy) link.__claudeWebCopy = null;
+      if (copy.nodeType) copy.remove();
+      else document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (sheet) { return sheet !== copy; });
+    }
+    setTimeout(check, RETIRE_DELAY);
+  }
+
+  function loadingFor(link, address) {
+    if (link.isConnected && link.__claudeWebPending) return true;
+    var links = document.querySelectorAll("link");
+    for (var i = 0; i < links.length; i++) {
+      if (links[i] !== link && links[i].isConnected && links[i].__claudeWebPending && links[i].href === address) return true;
+    }
+    return false;
+  }
+
+  // The links a removed node holds (or is), each of which may still have a copy.
+  function retireRemoved(node) {
+    if (node.nodeType !== 1) return;
+    var links = node.nodeName === "LINK" ? [node] : node.getElementsByTagName("link");
+    for (var i = 0; i < links.length; i++) {
+      if (links[i].__claudeWebCopy) retire(links[i], links[i].__claudeWebCopy);
+    }
+  }
+
   function takeOver(link) {
     if (!link.isConnected || link.__claudeWebPending || hasCopy(link) || !isStyleSheetLink(link)) return;
+    // The copy was made for an address the link no longer has (or the page took it out): it goes.
+    if (link.__claudeWebCopy) {
+      retire(link, link.__claudeWebCopy);
+      link.__claudeWebCopy = null;
+    }
     var url = ownURL(link);
     if (!url) {
       // Not covered by the fix; noted in the debug log in case it's where a crash comes from.
@@ -267,9 +306,11 @@
     getText(url.href).then(function (css) {
       if (typeof css !== "string") throw new Error("No text came back");
       forget(url.href);
+      if (link.href !== url.href) return;  // the address changed while this downloaded; the step below asks again
       var result = fix(css, url.href);
       var copy = insert(link, result.css);
       link.__claudeWebCopy = copy;
+      link.__claudeWebHref = link.href;
       copiesMade++;
       report({ fixed: url.href, count: result.count, hasCount: result.hasCount, how: copy.nodeType ? "style" : "constructed" });
       dispatch(link, "load");
@@ -279,6 +320,7 @@
     }).then(function () {
       link.__claudeWebPending = false;
       if (held) show();
+      if (link.isConnected && link.href !== url.href) takeOver(link);
     });
   }
 
@@ -302,7 +344,8 @@
           var name = (copies[i].getAttribute("data-claude-web-fixed") || "").split("?")[0].split("/").pop();
           var link = copies[i].__claudeWebLink;
           if (link && (link.getAttribute("media") || "") !== applied) mismatched.push(name);
-          if (applied === "not all") off.push(name);
+          // Not reported when the link is switched off too: that's the page's choice, and the copy matches it.
+          if (applied === "not all" && (!link || (link.getAttribute("media") || "") !== "not all")) off.push(name);
         }
         report({
           check: (window === window.top ? "Page " : "Frame ") + location.host + location.pathname,
@@ -489,6 +532,7 @@
         for (var k = 0; k < record.removedNodes.length; k++) {
           var removed = record.removedNodes[k];
           if (removed.__claudeWebLink) takeOver(removed.__claudeWebLink);  // a copy taken out of the page
+          retireRemoved(removed);
           composer = composer || holdsEditorState(removed);
         }
       }

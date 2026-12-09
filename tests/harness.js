@@ -35,7 +35,8 @@ async function openPage(browser, { html, sheets = {} }) {
       return route.fulfill({
         contentType: "text/css",
         body: sheets[url],
-        headers: { "access-control-allow-origin": "https://claude.ai" },
+        // no-store: a test can make the download slow, and a cached copy would skip that.
+        headers: { "access-control-allow-origin": "https://claude.ai", "cache-control": "no-store" },
       });
     }
     return route.abort();
