@@ -43,8 +43,24 @@ final class PopupViewController: UIViewController {
         updateTitle()
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Swiping the sheet down goes through the presentation, not through close().
+        navigationController?.presentationController?.delegate = self
+    }
+
     @objc private func close() {
-        (presentingViewController ?? self).dismiss(animated: true)
+        (presentingViewController ?? self).dismiss(animated: true) { self.tearDown() }
+    }
+
+    /// Blanks the pop-up's page once its sheet is gone, so the memory and scripts it holds go with it,
+    /// even when the page still refers to the window it opened (sign-in pages do).
+    private func tearDown() {
+        DebugLog.shared.info("Window", "Closed the pop-up")
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.loadHTMLString("", baseURL: nil)
     }
 
     private func updateTitle() {
@@ -104,6 +120,14 @@ extension PopupViewController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
+    }
+}
+
+extension PopupViewController: UIAdaptivePresentationControllerDelegate {
+
+    /// Called when the sheet is swiped away. Done and window.close() go through `close()`.
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        tearDown()
     }
 }
 
