@@ -76,14 +76,14 @@ enum CacheJanitor {
     private static func cleanIfOver(size: Int64, completion: @escaping (_ cleared: Bool) -> Void) -> Bool {
         let age = lastCleaned.map { Date().timeIntervalSince($0) } ?? .infinity
         if size > sizeLimit {
-            clean(reason: "The app's data had reached \(format(size)), over the \(format(sizeLimit)) limit") {
-                completion(true)
+            clean(reason: "The app's data had reached \(format(size)), over the \(format(sizeLimit)) limit") { cleared in
+                completion(cleared)
             }
             return true
         }
         if age > maxAge {
-            clean(reason: lastCleaned == nil ? "It had never been cleared" : "It was last cleared over a week ago") {
-                completion(true)
+            clean(reason: lastCleaned == nil ? "It had never been cleared" : "It was last cleared over a week ago") { cleared in
+                completion(cleared)
             }
             return true
         }
@@ -93,9 +93,9 @@ enum CacheJanitor {
 
     /// Clears everything in `clearableTypes`, the app's own download cache and old temporary files,
     /// then notes the sizes before and after in the debug log.
-    static func clean(reason: String, completion: @escaping () -> Void) {
+    static func clean(reason: String, completion: @escaping (_ cleared: Bool) -> Void) {
         guard !cleaning else {
-            completion()
+            completion(false)  // a clean is already under way; this one didn't clear anything
             return
         }
         cleaning = true
@@ -111,7 +111,7 @@ enum CacheJanitor {
                         details: "\(reason).\nBefore: \(format(before)). After: \(format(after)).\n"
                             + "Kept: cookies and local storage, so you stay signed in."
                     )
-                    completion()
+                    completion(true)
                 }
             }
         }

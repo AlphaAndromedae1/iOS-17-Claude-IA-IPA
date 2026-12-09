@@ -237,6 +237,20 @@
   }
 
   var copiesMade = 0;
+  // A page can switch a stylesheet on after the copy is made (it starts "not all", then changes). The copy
+  // has to follow, or it never applies.
+  function syncMedia(link) {
+    var copy = link.__claudeWebCopy;
+    if (!copy || link.nodeName !== "LINK") return;
+    var media = link.getAttribute("media");
+    if (copy.nodeType) {
+      if (media) copy.setAttribute("media", media);
+      else copy.removeAttribute("media");
+    } else {
+      copy.media.mediaText = media || "all";  // a constructed sheet
+    }
+  }
+
   function takeOver(link) {
     if (!link.isConnected || link.__claudeWebPending || hasCopy(link) || !isStyleSheetLink(link)) return;
     var url = ownURL(link);
@@ -277,12 +291,18 @@
           return isStyleSheetLink(link) && ownURL(link);
         });
         var copies = document.querySelectorAll("style[data-claude-web-fixed]");
-        var inUse = 0, rules = 0, media = {};
+        var inUse = 0, rules = 0, media = {}, mismatched = [], off = [];
         for (var i = 0; i < copies.length; i++) {
           var sheet = copies[i].sheet;
           if (sheet && !sheet.disabled) inUse++;
           rules += sheet ? sheet.cssRules.length : 0;
-          media[copies[i].getAttribute("media") || "all"] = true;
+          var applied = copies[i].getAttribute("media") || "";
+          media[applied || "all"] = true;
+          // A sheet in use can still not apply: its media is "not all", or differs from its link's.
+          var name = (copies[i].getAttribute("data-claude-web-fixed") || "").split("?")[0].split("/").pop();
+          var link = copies[i].__claudeWebLink;
+          if (link && (link.getAttribute("media") || "") !== applied) mismatched.push(name);
+          if (applied === "not all") off.push(name);
         }
         report({
           check: (window === window.top ? "Page " : "Frame ") + location.host + location.pathname,
@@ -291,6 +311,7 @@
             return (link.getAttribute("href") || "").split("?")[0].split("/").pop();
           }),
           copies: copies.length, inUse: inUse, rules: rules, media: Object.keys(media),
+          mismatched: mismatched, off: off,
           made: copiesMade, adopted: document.adoptedStyleSheets.length, sheets: document.styleSheets.length,
           frames: document.querySelectorAll("iframe").length,
           font: document.body ? getComputedStyle(document.body).fontFamily.slice(0, 60) : "",
@@ -447,7 +468,7 @@
 
   var observing = {
     childList: true, subtree: true, attributes: true, attributeOldValue: true,
-    attributeFilter: ["rel", "href", "data-doc-empty", "data-doc-placeholder"],
+    attributeFilter: ["rel", "href", "media", "data-doc-empty", "data-doc-placeholder"],
   };
   var observer = new MutationObserver(function (records) {
     var composer = false;
@@ -455,6 +476,7 @@
       var record = records[i];
       if (record.type === "attributes") {
         if (record.attributeName === "rel" || record.attributeName === "href") scan(record.target);
+        else if (record.attributeName === "media") syncMedia(record.target);
         // The editor may set the same value on every keystroke; only a real change matters.
         else if (record.oldValue !== record.target.getAttribute(record.attributeName)) composer = true;
       } else if (record.target.nodeName === "STYLE") {

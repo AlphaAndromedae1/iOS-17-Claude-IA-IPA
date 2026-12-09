@@ -66,11 +66,14 @@ final class DebugLog: NSObject {
         if let index = entries.suffix(20).lastIndex(where: {
             $0.level == level && $0.category == category && $0.message == message
         }) {
-            entries[index].count += 1
-            entries[index].date = Date()
+            // Moved to the end, so the list stays in time order and this entry shows its latest time.
+            var repeated = entries.remove(at: index)
+            repeated.count += 1
+            repeated.date = Date()
             if let details {
-                entries[index].details = details
+                repeated.details = details
             }
+            entries.append(repeated)
         } else {
             entries.append(Entry(
                 id: UUID(), date: Date(), level: level, category: category,

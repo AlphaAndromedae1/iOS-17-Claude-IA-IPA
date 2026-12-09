@@ -31,7 +31,7 @@ final class WebViewController: UIViewController {
     private let networkLog = NetworkLog()
     private let styleSheetFetcher = StyleSheetFetcher()
 
-    private var progressTimer: Timer?
+    private var progressObservation: NSKeyValueObservation?
     private var failedURL: URL?
     private var crashDates: [Date] = []
     fileprivate var stopLog: [(date: Date, reason: String)] = []
@@ -265,29 +265,29 @@ final class WebViewController: UIViewController {
         progressBar.alpha = 1
         progressBar.isHidden = false
         progressBar.setProgress(0.1, animated: false)
-        progressTimer?.invalidate()
-        progressTimer = Timer.scheduledTimer(
-            timeInterval: 0.1, target: self, selector: #selector(updateProgress), userInfo: nil, repeats: true
-        )
+        // WebKit tells us each time its estimate changes, so there's no need to poll it.
+        progressObservation = webView.observe(\.estimatedProgress) { [weak self] web, _ in
+            let estimate = web.estimatedProgress
+            Task { @MainActor in self?.showProgress(estimate) }
+        }
     }
 
-    @objc private func updateProgress() {
-        let progress = Float(max(0.1, webView.estimatedProgress))
+    private func showProgress(_ estimate: Double) {
+        let progress = Float(max(0.1, estimate))
         if progress > progressBar.progress {
             progressBar.setProgress(progress, animated: true)
         }
     }
 
     private func endProgress() {
-        progressTimer?.invalidate()
-        progressTimer = nil
+        progressObservation = nil
         guard !progressBar.isHidden else { return }
         progressBar.setProgress(1, animated: true)
         UIView.animate(withDuration: 0.25, delay: 0.15, options: [], animations: {
             self.progressBar.alpha = 0
         }, completion: { _ in
             // A new load may have started while this faded out.
-            if self.progressTimer == nil {
+            if self.progressObservation == nil {
                 self.progressBar.isHidden = true
             }
         })
@@ -585,7 +585,7 @@ final class WebViewController: UIViewController {
 
     /// Fixes a page that is stuck on an old or broken copy of the site; keeps you signed in.
     private func clearCache() {
-        CacheJanitor.clean(reason: "You tapped Clear Cache") { [weak self] in
+        CacheJanitor.clean(reason: "You tapped Clear Cache") { [weak self] _ in
             self?.reloadPage()
         }
     }
@@ -753,13 +753,17 @@ extension WebViewController {
     fileprivate func webContentStopped(reasonCode code: Int?) {
         endProgress()
         stopLog.append((date: Date(), reason: Self.describeStop(code) + (addOnsDisabled ? " (add-ons off)" : "")))
+        // Only a crash can come from a style sheet, so only then point at the style fix.
+        let sheetNote = code == 3
+            ? "\nA crash on iOS 17 can come from a style sheet WebKit reads, which the iOS 17 style fix works around."
+                + " Settings > Debug Log shows whether a sheet was fixed."
+            : ""
         DebugLog.shared.error(
             "Web page", "The page \(Self.describeStop(code))",
             details: "Address: \(Self.shortAddress(webView.url))\n"
                 + "WebKit reason code: \(code.map { String($0) } ?? "not given")\n"
-                + "App state: \(UIApplication.shared.applicationState == .background ? "background" : "foreground")\n"
-                + "On iOS 17, a crash while reading a style sheet is what the iOS 17 style fix works around. "
-                + "Settings > Debug Log shows whether a sheet was fixed."
+                + "App state: \(UIApplication.shared.applicationState == .background ? "background" : "foreground")"
+                + sheetNote
         )
         if stopLog.count > 30 {
             stopLog.removeFirst(stopLog.count - 30)

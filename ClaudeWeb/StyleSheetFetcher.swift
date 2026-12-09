@@ -133,15 +133,22 @@ final class StyleSheetFetcher: NSObject, WKScriptMessageHandlerWithReply {
 
         if let check = body["check"] as? String {
             func number(_ key: String) -> Int { (body[key] as? NSNumber)?.intValue ?? 0 }
+            func names(_ key: String) -> String {
+                let list = body[key] as? [String] ?? []
+                return list.isEmpty ? "none" : list.joined(separator: ", ")
+            }
             let missing = body["missing"] as? [String] ?? []
-            let details = "Claude style sheet links: \(number("links")), without a corrected copy: "
-                + (missing.isEmpty ? "none" : missing.joined(separator: ", "))
-                + "\nCorrected copies in the page: \(number("copies")), in use: \(number("inUse")), "
-                + "rules: \(number("rules")), media: \((body["media"] as? [String] ?? []).joined(separator: ", "))"
-                + "\nCopies made since the page opened: \(number("made"))"
-                + "\nStyle sheets in the page: \(number("sheets")), constructed: \(number("adopted")), "
-                + "frames: \(number("frames"))\nFont: \(body["font"] as? String ?? "")"
-            if missing.isEmpty && number("inUse") == number("copies") {
+            let mismatched = body["mismatched"] as? [String] ?? []
+            let off = body["off"] as? [String] ?? []
+            var details = "Claude style sheet links: \(number("links")), without a corrected copy: " + names("missing")
+            details += "\nCorrected copies in the page: \(number("copies")), in use: \(number("inUse")), "
+            details += "rules: \(number("rules")), media: \((body["media"] as? [String] ?? []).joined(separator: ", "))"
+            details += "\nCopies made since the page opened: \(number("made"))"
+            details += "\nStyle sheets in the page: \(number("sheets")), constructed: \(number("adopted")), "
+            details += "frames: \(number("frames"))\nFont: \(body["font"] as? String ?? "")"
+            details += "\nCopies whose media differs from their link: " + names("mismatched")
+            details += "\nCopies switched off (media not all): " + names("off")
+            if missing.isEmpty && mismatched.isEmpty && off.isEmpty && number("inUse") == number("copies") {
                 DebugLog.shared.info("Style fix", "Checked \(check)", details: details)
             } else {
                 DebugLog.shared.warning("Style fix", "Styles missing on \(check)", details: details)

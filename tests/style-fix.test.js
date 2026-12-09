@@ -104,6 +104,33 @@ test("a corrected copy the page removes is put back", async () => {
   await page.close();
 });
 
+test("a corrected copy follows its link when the page switches the link's media on", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" media="not all" id="a"><p class="ok" id="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  const color = () => page.evaluate(() => getComputedStyle(document.getElementById("ok")).color);
+  assert.notStrictEqual(await color(), "rgb(0, 128, 0)", "the copy is off while its link is 'not all'");
+  // Async stylesheets start off and are switched on later; the copy has to be switched on with them.
+  await page.evaluate(() => { document.getElementById("a").media = "all"; });
+  await page.waitForFunction(() => getComputedStyle(document.getElementById("ok")).color === "rgb(0, 128, 0)", null, { timeout: 5000 });
+  await page.close();
+});
+
+test("the page check names corrected copies that are switched off", async () => {
+  const page = await openPage(browser, {
+    html: `<link rel="stylesheet" href="${SHEET}" media="not all"><p class="ok">ok</p>`,
+    sheets: { [SHEET]: ".ok { color: rgb(0, 128, 0); }" },
+  });
+  await sheetsDone(page, 1);
+  await page.waitForFunction(() => window.__reports.some((r) => r.check), null, { timeout: 20000 });
+  const check = await page.evaluate(() => window.__reports.find((r) => r.check));
+  assert.deepStrictEqual(check.off, ["test.css"]);
+  assert.deepStrictEqual(check.mismatched, []);
+  await page.close();
+});
+
 test("the message box placeholder hides once there's text, with :has() still off", async () => {
   // composer.css holds claude.ai's own rules for this, taken from its style sheet.
   const rules = fs.readFileSync(path.join(__dirname, "fixtures", "composer.css"), "utf8");
