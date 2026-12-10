@@ -43,6 +43,9 @@ final class WebViewController: UIViewController {
     private var reloadWhenActive = false
     private var lastMemoryRelief: Date?
     private var backgroundedAt: Date?
+    private var reportMemoryAfterLoad = false
+    /// Counts each time the app goes to the background, so every memory entry in the log has its own message.
+    private var memoryCycle = UserDefaults.standard.integer(forKey: "MemoryCycle")
     private var downloads: [WKDownload: URL] = [:]
     private var statusBarStyle: UIStatusBarStyle = .default
 
@@ -105,6 +108,10 @@ final class WebViewController: UIViewController {
                            name: UIApplication.willEnterForegroundNotification, object: nil)
         center.addObserver(self, selector: #selector(memoryWarning),
                            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+        center.addObserver(self, selector: #selector(deviceLocked),
+                           name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
+        center.addObserver(self, selector: #selector(deviceUnlocked),
+                           name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
 
         DebugLog.shared.info("App", "Opened \(AppInfo.version)", details: DeviceInfo.summary)
 
@@ -248,6 +255,7 @@ final class WebViewController: UIViewController {
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         // 102: the load became a download or was cancelled by policy. 204: handled by a plug-in.
         if error.domain == "WebKitErrorDomain" && (error.code == 102 || error.code == 204) { return }
+        reportMemoryAfterLoad = false  // a real failure: the page after the reload won't be the one reported
 
         let failing = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url
         DebugLog.shared.error(
@@ -303,9 +311,21 @@ final class WebViewController: UIViewController {
     /// address is remembered for the next launch.
     @objc private func appDidEnterBackground() {
         backgroundedAt = Date()
+        memoryCycle += 1
+        UserDefaults.standard.set(memoryCycle, forKey: "MemoryCycle")  // kept across launches, so entries stay distinct
+        DebugLog.shared.info("Memory", "Going to the background, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
         rememberCurrentPage()
         DebugLog.shared.save()
         emptyMemoryCaches()
+    }
+
+    /// The device locks and unlocks separately from the app: an unlock can bring the app back without a tap.
+    @objc private func deviceLocked() {
+        DebugLog.shared.info("Device", "Locked, cycle \(memoryCycle)")
+    }
+
+    @objc private func deviceUnlocked() {
+        DebugLog.shared.info("Device", "Unlocked, cycle \(memoryCycle)")
     }
 
     /// Gives back what memory the app can without affecting the page: WebKit's in-memory cache
@@ -336,6 +356,7 @@ final class WebViewController: UIViewController {
     @objc private func appWillEnterForeground() {
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
+        DebugLog.shared.info("Memory", "Back in the app, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
         // Clean first, then load once: loading while it cleans, then reloading, cut the first load short
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
@@ -346,10 +367,12 @@ final class WebViewController: UIViewController {
                 && self.presentedViewController == nil
             if self.reloadWhenActive {
                 self.reloadWhenActive = false
+                self.reportMemoryAfterLoad = true
                 self.reloadPage()  // not the URL it had: after the Troubleshoot test page that's about:blank
             } else if cleared || stale {
                 if stale {
                     DebugLog.shared.info("App", "Reloaded the page after \(Int(away / 60)) minutes in the background")
+                    self.reportMemoryAfterLoad = true
                 }
                 self.reloadPage()
             }
@@ -725,6 +748,10 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pagesFinished += 1
         DebugLog.shared.info("Loading", "Finished \(Self.shortAddress(webView.url))")
+        if reportMemoryAfterLoad {
+            reportMemoryAfterLoad = false
+            DebugLog.shared.info("Memory", "After the page reloaded, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
+        }
         endProgress()
         spinner.stopAnimating()
         errorView.isHidden = true
