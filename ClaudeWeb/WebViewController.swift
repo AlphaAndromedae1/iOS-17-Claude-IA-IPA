@@ -21,6 +21,8 @@ final class WebViewController: UIViewController {
     /// is in the background. The page is reloaded quietly, unless it keeps happening.
     private static let crashWindow: TimeInterval = 120
     private static let crashLimit = 3
+    /// Away this long, the page reloads on return, so the conversation's memory is released.
+    private static let reloadAfterAway: TimeInterval = 10 * 60
 
     private lazy var webView: WKWebView = makeWebView()
     private let progressBar = UIProgressView(progressViewStyle: .bar)
@@ -40,6 +42,7 @@ final class WebViewController: UIViewController {
     private var addOnsDisabled = false
     private var reloadWhenActive = false
     private var lastMemoryRelief: Date?
+    private var backgroundedAt: Date?
     private var downloads: [WKDownload: URL] = [:]
     private var statusBarStyle: UIStatusBarStyle = .default
 
@@ -299,6 +302,7 @@ final class WebViewController: UIViewController {
     /// the last chance to leave it light: the page's memory cache goes now, the log is saved, and the
     /// address is remembered for the next launch.
     @objc private func appDidEnterBackground() {
+        backgroundedAt = Date()
         rememberCurrentPage()
         DebugLog.shared.save()
         emptyMemoryCaches()
@@ -330,14 +334,23 @@ final class WebViewController: UIViewController {
     }
 
     @objc private func appWillEnterForeground() {
+        let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundedAt = nil
         // Clean first, then load once: loading while it cleans, then reloading, cut the first load short
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
             guard let self else { return }
+            // Not on the Troubleshoot test page (about:blank), which a reload would leave, and not while a
+            // sign-in pop-up or Settings is open over it, which a reload would strand.
+            let stale = away >= Self.reloadAfterAway && (self.webView.url?.scheme == "https" || self.failedURL != nil)
+                && self.presentedViewController == nil
             if self.reloadWhenActive {
                 self.reloadWhenActive = false
                 self.reloadPage()  // not the URL it had: after the Troubleshoot test page that's about:blank
-            } else if cleared {
+            } else if cleared || stale {
+                if stale {
+                    DebugLog.shared.info("App", "Reloaded the page after \(Int(away / 60)) minutes in the background")
+                }
                 self.reloadPage()
             }
         }
