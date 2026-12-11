@@ -15,52 +15,57 @@ enum MemoryReport {
         case .some(let pid) where pid <= 0:
             lines.append("Web content process: none running (WebKit stopped it)")
         case .some(let pid):
-            lines.append("Web content process \(pid), resident " + residentMemory(of: pid))
+            lines.append("Web content process \(pid): " + residentMemory(of: pid))
         }
         return lines.joined(separator: "\n")
     }
 
     /// The app's memory footprint, the figure iOS counts against it.
     private static func appFootprint() -> String {
-        var info = task_vm_info_data_t()
-        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
-        let result = withUnsafeMutablePointer(to: &info) { pointer in
-            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { integers in
-                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), integers, &count)
-            }
-        }
-        guard result == KERN_SUCCESS else { return "not readable (error \(result))" }
+        guard let info = vmInfo(of: mach_task_self_) else { return "not readable" }
         return megabytes(info.phys_footprint)
     }
 
     /// The web content process's ID, which CocoaTop lists. WebKit doesn't document it, so it's read only
     /// where the web view exposes it.
-    private static func webContentProcess(of webView: WKWebView) -> pid_t? {
+    static func webContentProcess(of webView: WKWebView) -> pid_t? {
         let key = "_webProcessIdentifier"
         guard webView.responds(to: NSSelectorFromString(key)) else { return nil }
         return (webView.value(forKey: key) as? NSNumber).map { pid_t($0.int32Value) }
     }
 
-    private typealias ProcPidInfo = @convention(c) (Int32, Int32, UInt64, UnsafeMutableRawPointer?, Int32) -> Int32
+    private typealias TaskForPid = @convention(c) (mach_port_t, Int32, UnsafeMutablePointer<mach_port_t>) -> kern_return_t
 
-    /// The resident memory of another process, through libproc's proc_pidinfo, which iOS may refuse.
+    /// The resident memory and footprint of another process. Needs the system task-ports entitlement, declared in
+    /// Supporting/ClaudeWeb.entitlements; without it iOS refuses and the error says so.
+    static func residentLine(of pid: pid_t) -> String {
+        residentMemory(of: pid)
+    }
+
     private static func residentMemory(of pid: pid_t) -> String {
         // RTLD_DEFAULT (-2) looks the function up in the libraries already loaded, so no header is needed.
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "proc_pidinfo") else {
-            return "not readable (proc_pidinfo isn't available)"
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "task_for_pid") else {
+            return "not readable (task_for_pid isn't available)"
         }
-        let procPidInfo = unsafeBitCast(symbol, to: ProcPidInfo.self)
-        // struct proc_taskinfo is 96 bytes, and its second field is the resident size.
-        var buffer = [UInt64](repeating: 0, count: 12)
-        let size = Int32(buffer.count * MemoryLayout<UInt64>.size)
-        var failure: Int32 = 0
-        let filled = buffer.withUnsafeMutableBytes { bytes -> Int32 in
-            let count = procPidInfo(pid, 4, 0, bytes.baseAddress, size)  // PROC_PIDTASKINFO
-            failure = errno
-            return count
+        let taskForPid = unsafeBitCast(symbol, to: TaskForPid.self)
+        var task: mach_port_t = 0
+        let result = taskForPid(mach_task_self_, pid, &task)
+        guard result == KERN_SUCCESS else { return "not readable (task_for_pid error \(result))" }
+        defer { mach_port_deallocate(mach_task_self_, task) }
+        guard let info = vmInfo(of: task) else { return "not readable (task_info failed)" }
+        return "resident \(megabytes(info.resident_size)), footprint \(megabytes(info.phys_footprint))"
+    }
+
+    /// The memory figures for a task, or nil if the kernel refuses to say.
+    private static func vmInfo(of task: mach_port_t) -> task_vm_info_data_t? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { integers in
+                task_info(task, task_flavor_t(TASK_VM_INFO), integers, &count)
+            }
         }
-        guard filled == size else { return "not readable (\(filled) bytes, error \(failure))" }
-        return megabytes(buffer[1])
+        return result == KERN_SUCCESS ? info : nil
     }
 
     private static func megabytes(_ bytes: UInt64) -> String {

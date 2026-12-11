@@ -1,3 +1,4 @@
+import Darwin
 import SafariServices
 import UIKit
 import WebKit
@@ -45,6 +46,8 @@ final class WebViewController: UIViewController {
     /// The page was dropped when the app went to the background, and is rebuilt on return from `pageBeforeDrop`.
     private var droppedPage = false
     private var pageBeforeDrop: URL?
+    /// The web content process of the page that was dropped, checked on return to see whether it exited.
+    private var processBeforeDrop: pid_t?
     /// Counts each time the app goes to the background, so every memory entry in the log has its own message.
     private var memoryCycle = UserDefaults.standard.integer(forKey: "MemoryCycle")
     private var downloads: [WKDownload: URL] = [:]
@@ -244,6 +247,7 @@ final class WebViewController: UIViewController {
               ["/", "/new"].contains(url.path) || ["/chat/", "/project/", "/code/"].contains(where: url.path.hasPrefix),
               presentedViewController == nil else { return }
         pageBeforeDrop = url
+        processBeforeDrop = MemoryReport.webContentProcess(of: webView)
         droppedPage = true
         progressObservation = nil
         // Detach first, so late callbacks from the dropped page don't reach this controller.
@@ -390,6 +394,15 @@ final class WebViewController: UIViewController {
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         DebugLog.shared.info("Memory", "Back in the app, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
+        if let pid = processBeforeDrop {
+            // kill with signal 0 only asks whether the process exists. ESRCH means it has gone.
+            let exists = kill(pid, 0) == 0 || errno == EPERM
+            processBeforeDrop = nil
+            DebugLog.shared.info(
+                "Memory", "Dropped page's process \(pid): " + (exists ? "still running" : "gone"),
+                details: exists ? MemoryReport.residentLine(of: pid) : nil
+            )
+        }
         // Clean first, then load once: loading while it cleans, then reloading, cut the first load short
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in

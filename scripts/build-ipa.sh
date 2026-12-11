@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds an unsigned build/ClaudeWeb.ipa. Needs a Mac with Xcode and XcodeGen (brew install xcodegen).
-# Sideloadly, AltStore or SideStore sign the IPA with your Apple ID when they install it.
+# Builds build/ClaudeWeb.ipa, signed ad-hoc only to carry its entitlements. Needs a Mac with Xcode and XcodeGen
+# (brew install xcodegen). Sideloadly, AltStore or SideStore re-sign the IPA with your Apple ID when they install
+# it, and may drop the system task-ports entitlement; TrollStore keeps it.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -53,6 +54,14 @@ if ! /usr/libexec/PlistBuddy -c "Print :CFBundleIcons:CFBundlePrimaryIcon:CFBund
 fi
 if [ ! -f "$APP/style-fix.js" ]; then
     echo "style-fix.js is missing from the app: claude.ai would load unstyled" >&2
+    exit 1
+fi
+
+echo ">> Signing ad-hoc, to carry the entitlements in Supporting/ClaudeWeb.entitlements"
+# An unsigned app has no entitlements, and TrollStore keeps only what the app declares when it installs it.
+codesign --force --sign - --generate-entitlement-der --entitlements "$ROOT/Supporting/ClaudeWeb.entitlements" "$APP"
+if ! codesign -d --entitlements :- "$APP" | grep "com.apple.system-task-ports" >/dev/null; then
+    echo "The system task-ports entitlement is missing from the signed app" >&2
     exit 1
 fi
 
