@@ -598,7 +598,11 @@ final class WebViewController: UIViewController {
     private func diagnosticsText() -> String {
         let time = DateFormatter()
         time.dateFormat = "HH:mm:ss"
-        var lines = [
+        let currentPage = webView.url?.host ?? webView.url?.scheme ?? "none"
+        let appData: String = "App data: " + (CacheJanitor.lastMeasuredSize.map(CacheJanitor.format) ?? "not measured yet")
+            + ", last cleared " + (CacheJanitor.lastCleaned.map { DebugLog.timestamp.string(from: $0) } ?? "never")
+            + (AppSettings.autoClearCache ? " (automatic clean-up on)" : " (automatic clean-up off)")
+        var lines: [String] = [
             "\(AppInfo.name) diagnostics",
             AppInfo.version,
             DeviceInfo.summary,
@@ -609,10 +613,8 @@ final class WebViewController: UIViewController {
             "iOS 17 style fix: \(AppSettings.styleFixEnabled ? "on" : "off")"
                 + ", page scripts: \(AppSettings.pageScriptsEnabled ? "on" : "off")",
             "Tracker blocking: \(blockList.isEnabled ? "on" : "off"), \(blockList.hosts.count) addresses",
-            "Current page: " + (webView.url?.host ?? webView.url?.scheme ?? "none"),
-            "App data: " + (CacheJanitor.lastMeasuredSize.map(CacheJanitor.format) ?? "not measured yet")
-                + ", last cleared " + (CacheJanitor.lastCleaned.map { DebugLog.timestamp.string(from: $0) } ?? "never")
-                + (AppSettings.autoClearCache ? " (automatic clean-up on)" : " (automatic clean-up off)"),
+            "Current page: " + currentPage,
+            appData,
             "Pages finished loading this session: \(pagesFinished)",
             "Times the page stopped this session: \(stopLog.count)",
         ]
