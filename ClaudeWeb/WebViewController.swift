@@ -23,7 +23,7 @@ final class WebViewController: UIViewController {
     private static let crashWindow: TimeInterval = 120
     private static let crashLimit = 3
 
-    private var webView: WKWebView!  // replaced by a fresh one when the app goes to the background
+    private var webView: WKWebView!  // nil while the app is in the background: the page is made again on return
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let bottomFill = UIView()
@@ -45,6 +45,8 @@ final class WebViewController: UIViewController {
     private var reportMemoryAfterLoad = false
     /// The page was dropped when the app went to the background, and is rebuilt on return from `pageBeforeDrop`.
     private var droppedPage = false
+    /// Set from the background notification to the foreground one, so a clean-up that finishes meanwhile knows.
+    private var inBackground = false
     private var pageBeforeDrop: URL?
     /// The web content process of the page that was dropped, checked on return to see whether it exited.
     private var processBeforeDrop: pid_t?
@@ -145,7 +147,8 @@ final class WebViewController: UIViewController {
             guard let self else { return }
             self.blockList.compileRuleList { [weak self] trackerRules in
                 guard let self else { return }
-                let controller = self.webView.configuration.userContentController
+                guard let webView = self.webView else { return }  // the app went to the background first
+                let controller = webView.configuration.userContentController
                 controller.removeAllContentRuleLists()
                 if !self.addOnsDisabled {
                     if let styleFixRules, AppSettings.styleFixEnabled { controller.add(styleFixRules) }
@@ -186,7 +189,7 @@ final class WebViewController: UIViewController {
     /// After a switch in Settings > Blocking changes: reinstall scripts and rules, then reload.
     private func applyBlockingSettings() {
         guard !addOnsDisabled else { return }  // everything comes back when the app is reopened
-        installUserScripts(on: webView.configuration.userContentController)
+        if let controller = webView?.configuration.userContentController { installUserScripts(on: controller) }
         installContentRules { [weak self] in
             self?.reloadPage()
         }
@@ -243,21 +246,20 @@ final class WebViewController: UIViewController {
     /// free its memory. A reload on return would only rebuild the page inside that same process.
     private func dropPage() {
         // Only claude.ai's own pages: a sign-in in progress (a one-time link, an email code) must not be rebuilt.
-        guard let url = webView.url, url.scheme == "https", url.host?.lowercased() == "claude.ai",
+        guard let page = webView, let url = page.url, url.scheme == "https", url.host?.lowercased() == "claude.ai",
               ["/", "/new"].contains(url.path) || ["/chat/", "/project/", "/code/"].contains(where: url.path.hasPrefix),
               presentedViewController == nil else { return }
         pageBeforeDrop = url
-        processBeforeDrop = MemoryReport.webContentProcess(of: webView)
+        processBeforeDrop = MemoryReport.webContentProcess(of: page)
         droppedPage = true
         progressObservation = nil
         // Detach first, so late callbacks from the dropped page don't reach this controller.
-        let old = webView!
-        old.navigationDelegate = nil
-        old.uiDelegate = nil
-        old.stopLoading()
-        old.removeFromSuperview()
-        webView = makeWebView()
-        placeWebView()
+        page.navigationDelegate = nil
+        page.uiDelegate = nil
+        page.stopLoading()
+        page.removeFromSuperview()
+        // Nothing is made until the app is back: a page made now would start a blank web process in the background.
+        webView = nil
     }
 
     // MARK: - Loading
@@ -265,7 +267,7 @@ final class WebViewController: UIViewController {
     private func load(_ url: URL) {
         failedURL = nil
         errorView.isHidden = true
-        webView.load(URLRequest(url: url))
+        webView?.load(URLRequest(url: url))
     }
 
     /// Reloads the current web page, or goes to claude.ai if there isn't one (after the test page, say).
@@ -273,7 +275,7 @@ final class WebViewController: UIViewController {
         if resettingStops {
             crashDates.removeAll()
         }
-        let current = webView.url.flatMap { $0.scheme == "https" || $0.scheme == "http" ? $0 : nil }
+        let current = webView?.url.flatMap { $0.scheme == "https" || $0.scheme == "http" ? $0 : nil }
         if current == nil || failedURL != nil {
             spinner.startAnimating()
         }
@@ -346,6 +348,7 @@ final class WebViewController: UIViewController {
     /// the last chance to leave it light: the page's memory cache goes now, the log is saved, and the
     /// address is remembered for the next launch.
     @objc private func appDidEnterBackground() {
+        inBackground = true
         backgroundedAt = Date()
         memoryCycle += 1
         UserDefaults.standard.set(memoryCycle, forKey: "MemoryCycle")  // kept across launches, so entries stay distinct
@@ -391,6 +394,7 @@ final class WebViewController: UIViewController {
     }
 
     @objc private func appWillEnterForeground() {
+        inBackground = false
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         DebugLog.shared.info("Memory", "Back in the app, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
@@ -398,21 +402,21 @@ final class WebViewController: UIViewController {
             // kill with signal 0 only asks whether the process exists. ESRCH means it has gone.
             let exists = kill(pid, 0) == 0 || errno == EPERM
             processBeforeDrop = nil
-            DebugLog.shared.info(
-                "Memory", "Dropped page's process \(pid): " + (exists ? "still running" : "gone"),
-                details: exists ? MemoryReport.residentLine(of: pid) : nil
-            )
+            DebugLog.shared.info("Memory", "Dropped page's process \(pid): " + (exists ? "still running" : "gone"))
         }
         // Clean first, then load once: loading while it cleans, then reloading, cut the first load short
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
             guard let self else { return }
-            if self.droppedPage {
+            // Not if the app has gone back to the background during the clean: the page waits for the next return.
+            if self.droppedPage, !self.inBackground {
                 self.droppedPage = false
                 self.reloadWhenActive = false  // a stop reported for the dropped page isn't this one's
                 self.reportMemoryAfterLoad = true
                 self.spinner.startAnimating()  // the page is blank until it loads
                 DebugLog.shared.info("App", "Rebuilt the page after \(Int(away / 60)) minutes in the background")
+                self.webView = self.makeWebView()
+                self.placeWebView()
                 self.installContentRules { [weak self] in self?.load(self?.pageBeforeDrop ?? Self.homeURL) }
             } else if self.reloadWhenActive {
                 self.reloadWhenActive = false
@@ -426,7 +430,7 @@ final class WebViewController: UIViewController {
 
     /// Reopen the conversation you were in, like Safari reopening its tab.
     private func rememberCurrentPage() {
-        guard let url = webView.url, url.host?.lowercased() == "claude.ai" else { return }
+        guard let url = webView?.url, url.host?.lowercased() == "claude.ai" else { return }
         // Claude Code sessions (/code/) are remembered as well.
         if url.path.hasPrefix("/chat/") || url.path.hasPrefix("/project/") || url.path.hasPrefix("/code/") {
             UserDefaults.standard.set(url.absoluteString, forKey: Self.lastPageKey)
@@ -507,7 +511,7 @@ final class WebViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: "Open Copied Link", style: .default) { [weak self] _ in
             self?.openCopiedLink()
         })
-        if let url = webView.url, url.scheme == "https" {
+        if let url = webView?.url, url.scheme == "https" {
             sheet.addAction(UIAlertAction(title: "Open in Safari", style: .default) { _ in
                 UIApplication.shared.open(url)
             })
@@ -588,16 +592,16 @@ final class WebViewController: UIViewController {
         crashDates.removeAll()
         errorView.isHidden = true
         spinner.startAnimating()
-        webView.loadHTMLString(Self.testPageHTML, baseURL: nil)
+        webView?.loadHTMLString(Self.testPageHTML, baseURL: nil)
     }
 
     /// Takes out everything the app adds to the page (both scripts and the tracker block list) until
     /// the app is next opened, to rule them out as the cause.
     private func reloadWithoutAddOns() {
         addOnsDisabled = true
-        let controller = webView.configuration.userContentController
-        controller.removeAllUserScripts()
-        controller.removeAllContentRuleLists()
+        let controller = webView?.configuration.userContentController
+        controller?.removeAllUserScripts()
+        controller?.removeAllContentRuleLists()
         crashDates.removeAll()
         reloadPage()
         showAlert(
@@ -611,7 +615,7 @@ final class WebViewController: UIViewController {
     private func diagnosticsText() -> String {
         let time = DateFormatter()
         time.dateFormat = "HH:mm:ss"
-        let currentPage = webView.url?.host ?? webView.url?.scheme ?? "none"
+        let currentPage = webView?.url?.host ?? webView?.url?.scheme ?? "none"
         let appData: String = "App data: " + (CacheJanitor.lastMeasuredSize.map(CacheJanitor.format) ?? "not measured yet")
             + ", last cleared " + (CacheJanitor.lastCleaned.map { DebugLog.timestamp.string(from: $0) } ?? "never")
             + (AppSettings.autoClearCache ? " (automatic clean-up on)" : " (automatic clean-up off)")
