@@ -47,6 +47,9 @@ final class WebViewController: UIViewController {
     private var droppedPage = false
     /// Set from the background notification to the foreground one, so a clean-up that finishes meanwhile knows.
     private var inBackground = false
+    /// The compiled rule lists, kept between page rebuilds. Cleared when a setting changes what they contain.
+    private var compiledRules: (styleFix: WKContentRuleList?, tracker: WKContentRuleList?)?
+    private var rulesGeneration = 0
     private var pageBeforeDrop: URL?
     /// The web content process of the page that was dropped, checked on return to see whether it exited.
     private var processBeforeDrop: pid_t?
@@ -141,22 +144,43 @@ final class WebViewController: UIViewController {
     }
 
     /// Installs the iOS 17 style fix rules and the tracker block list together. Each takes effect for
-    /// requests made after `completion`.
+    /// requests made after `completion`. The lists are compiled once and reused until a setting changes them.
     private func installContentRules(completion: @escaping () -> Void) {
+        if let rules = compiledRules {
+            useContentRules(rules, completion: completion)
+            return
+        }
+        let generation = rulesGeneration
         StyleFixRules.compile { [weak self] styleFixRules in
             guard let self else { return }
             self.blockList.compileRuleList { [weak self] trackerRules in
                 guard let self else { return }
-                guard let webView = self.webView else { return }  // the app went to the background first
-                let controller = webView.configuration.userContentController
-                controller.removeAllContentRuleLists()
-                if !self.addOnsDisabled {
-                    if let styleFixRules, AppSettings.styleFixEnabled { controller.add(styleFixRules) }
-                    if let trackerRules { controller.add(trackerRules) }
+                let rules = (styleFix: styleFixRules, tracker: trackerRules)
+                // A failed compile is tried again next time; a setting changed during the compile wins.
+                if generation == self.rulesGeneration, styleFixRules != nil, trackerRules != nil || !self.blockList.isEnabled {
+                    self.compiledRules = rules
                 }
-                completion()
+                self.useContentRules(rules, completion: completion)
             }
         }
+    }
+
+    /// Puts the rule lists on the current page. Nothing is done while the app is in the background.
+    private func useContentRules(_ rules: (styleFix: WKContentRuleList?, tracker: WKContentRuleList?), completion: @escaping () -> Void) {
+        guard let webView = self.webView else { return }
+        let controller = webView.configuration.userContentController
+        controller.removeAllContentRuleLists()
+        if !addOnsDisabled {
+            if let styleFix = rules.styleFix, AppSettings.styleFixEnabled { controller.add(styleFix) }
+            if let tracker = rules.tracker { controller.add(tracker) }
+        }
+        completion()
+    }
+
+    /// Forgets the compiled lists, so the next install compiles them from the current settings.
+    private func forgetContentRules() {
+        rulesGeneration += 1
+        compiledRules = nil
     }
 
     /// Adds the page scripts that Settings > Blocking has switched on. Takes effect on the next page load.
@@ -189,6 +213,7 @@ final class WebViewController: UIViewController {
     /// After a switch in Settings > Blocking changes: reinstall scripts and rules, then reload.
     private func applyBlockingSettings() {
         guard !addOnsDisabled else { return }  // everything comes back when the app is reopened
+        forgetContentRules()
         if let controller = webView?.configuration.userContentController { installUserScripts(on: controller) }
         installContentRules { [weak self] in
             self?.reloadPage()
@@ -671,6 +696,7 @@ final class WebViewController: UIViewController {
             // With add-ons off for troubleshooting, the new list waits until the app is next opened.
             guard changed, let self, !self.addOnsDisabled else { return }
             // Scripts that already loaded stay loaded, so reload for the new list to take full effect.
+            self.forgetContentRules()
             self.installContentRules { [weak self] in
                 self?.reloadPage()
             }
