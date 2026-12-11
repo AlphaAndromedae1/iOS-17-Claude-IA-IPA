@@ -21,10 +21,8 @@ final class WebViewController: UIViewController {
     /// is in the background. The page is reloaded quietly, unless it keeps happening.
     private static let crashWindow: TimeInterval = 120
     private static let crashLimit = 3
-    /// Away this long, the page reloads on return, so the conversation's memory is released.
-    private static let reloadAfterAway: TimeInterval = 10 * 60
 
-    private lazy var webView: WKWebView = makeWebView()
+    private var webView: WKWebView!  // replaced by a fresh one when the app goes to the background
     private let progressBar = UIProgressView(progressViewStyle: .bar)
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let bottomFill = UIView()
@@ -44,6 +42,9 @@ final class WebViewController: UIViewController {
     private var lastMemoryRelief: Date?
     private var backgroundedAt: Date?
     private var reportMemoryAfterLoad = false
+    /// The page was dropped when the app went to the background, and is rebuilt on return from `pageBeforeDrop`.
+    private var droppedPage = false
+    private var pageBeforeDrop: URL?
     /// Counts each time the app goes to the background, so every memory entry in the log has its own message.
     private var memoryCycle = UserDefaults.standard.integer(forKey: "MemoryCycle")
     private var downloads: [WKDownload: URL] = [:]
@@ -66,7 +67,10 @@ final class WebViewController: UIViewController {
         errorView.onReload = { [weak self] in self?.reloadPage() }
         errorView.onOptions = { [weak self] in self?.showSettings() }
 
-        let subviews: [UIView] = [webView, bottomFill, progressBar, spinner, errorView]
+        webView = makeWebView()
+        placeWebView()
+
+        let subviews: [UIView] = [bottomFill, progressBar, spinner, errorView]
         for subview in subviews {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
@@ -76,11 +80,6 @@ final class WebViewController: UIViewController {
         // indicator are native views tinted to match the page (see `applyPageColors`).
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: safe.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-
             bottomFill.topAnchor.constraint(equalTo: safe.bottomAnchor),
             bottomFill.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             bottomFill.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -224,6 +223,39 @@ final class WebViewController: UIViewController {
         return webView
     }
 
+    /// Puts the page at the bottom of the view, inside the safe area. Used at launch and when the page is rebuilt.
+    private func placeWebView() {
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(webView, at: 0)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: safe.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+        ])
+    }
+
+    /// Drops the page when the app goes to the background, so WebKit can end the process it ran in and
+    /// free its memory. A reload on return would only rebuild the page inside that same process.
+    private func dropPage() {
+        // Only claude.ai's own pages: a sign-in in progress (a one-time link, an email code) must not be rebuilt.
+        guard let url = webView.url, url.scheme == "https", url.host?.lowercased() == "claude.ai",
+              ["/", "/new"].contains(url.path) || ["/chat/", "/project/", "/code/"].contains(where: url.path.hasPrefix),
+              presentedViewController == nil else { return }
+        pageBeforeDrop = url
+        droppedPage = true
+        progressObservation = nil
+        // Detach first, so late callbacks from the dropped page don't reach this controller.
+        let old = webView!
+        old.navigationDelegate = nil
+        old.uiDelegate = nil
+        old.stopLoading()
+        old.removeFromSuperview()
+        webView = makeWebView()
+        placeWebView()
+    }
+
     // MARK: - Loading
 
     private func load(_ url: URL) {
@@ -317,6 +349,7 @@ final class WebViewController: UIViewController {
         rememberCurrentPage()
         DebugLog.shared.save()
         emptyMemoryCaches()
+        dropPage()
     }
 
     /// The device locks and unlocks separately from the app: an unlock can bring the app back without a tap.
@@ -361,19 +394,18 @@ final class WebViewController: UIViewController {
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
             guard let self else { return }
-            // Not on the Troubleshoot test page (about:blank), which a reload would leave, and not while a
-            // sign-in pop-up or Settings is open over it, which a reload would strand.
-            let stale = away >= Self.reloadAfterAway && (self.webView.url?.scheme == "https" || self.failedURL != nil)
-                && self.presentedViewController == nil
-            if self.reloadWhenActive {
+            if self.droppedPage {
+                self.droppedPage = false
+                self.reloadWhenActive = false  // a stop reported for the dropped page isn't this one's
+                self.reportMemoryAfterLoad = true
+                self.spinner.startAnimating()  // the page is blank until it loads
+                DebugLog.shared.info("App", "Rebuilt the page after \(Int(away / 60)) minutes in the background")
+                self.installContentRules { [weak self] in self?.load(self?.pageBeforeDrop ?? Self.homeURL) }
+            } else if self.reloadWhenActive {
                 self.reloadWhenActive = false
                 self.reportMemoryAfterLoad = true
                 self.reloadPage()  // not the URL it had: after the Troubleshoot test page that's about:blank
-            } else if cleared || stale {
-                if stale {
-                    DebugLog.shared.info("App", "Reloaded the page after \(Int(away / 60)) minutes in the background")
-                    self.reportMemoryAfterLoad = true
-                }
+            } else if cleared {
                 self.reloadPage()
             }
         }
