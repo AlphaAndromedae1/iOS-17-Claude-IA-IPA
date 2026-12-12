@@ -41,6 +41,8 @@ final class WebViewController: UIViewController {
     private var pagesFinished = 0
     /// Set by Settings > Measure the Page for the one reload it measures; cleared once that page has loaded.
     private var probeArmed = false
+    /// True while the built-in test page is showing, so Measure the Page measures that page instead of claude.ai.
+    private var showingTestPage = false
     /// Set by Troubleshoot > Reload Without Add-ons, until the app is next opened.
     private var addOnsDisabled = false
     private var reloadWhenActive = false
@@ -303,6 +305,7 @@ final class WebViewController: UIViewController {
     private func load(_ url: URL) {
         failedURL = nil
         errorView.isHidden = true
+        showingTestPage = false
         webView?.load(URLRequest(url: url))
     }
 
@@ -681,6 +684,7 @@ final class WebViewController: UIViewController {
         crashDates.removeAll()
         errorView.isHidden = true
         spinner.startAnimating()
+        showingTestPage = true
         webView?.loadHTMLString(Self.testPageHTML, baseURL: nil)
     }
 
@@ -692,11 +696,13 @@ final class WebViewController: UIViewController {
         probeArmed = true
         installUserScripts(on: webView.configuration.userContentController)
         DebugLog.shared.info("Page activity", "Reloading the page to measure it. Stay in the app until the result is logged: about 45 seconds, longer if the page keeps loading.")
-        reloadPage()
+        // The test page has no address to reload, so it is loaded again from its HTML.
+        if showingTestPage { loadTestPage() } else { reloadPage() }
     }
 
     /// Waits for the reloaded page to settle, measures 30 seconds with the probe, then logs what it counted.
     private func runProbeMeasurement() {
+        let onTestPage = showingTestPage
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
             guard self?.webView != nil else {
@@ -717,10 +723,22 @@ final class WebViewController: UIViewController {
             let settle = quiet >= 5000
                 ? "The page settled after \(waited) s and had been quiet for \(Int(quiet / 1000)) s."
                 : "The page did not settle within \(waited) s (its last load was \(Int(quiet / 1000)) s ago); measuring anyway."
-            let addOns = (self?.addOnsDisabled ?? false) ? "off until the app is reopened" : "on"
-            let styleFix = AppSettings.styleFixEnabled ? "on" : "off"
-            let pageScripts = AppSettings.pageScriptsEnabled ? "on" : "off"
-            let appState = "App state: add-ons \(addOns), style fix \(styleFix), page scripts \(pageScripts). \(settle)"
+            // The style fix, page scripts and tracker blocking are add-ons too, so they read as off once add-ons are off.
+            let addOnsOff = self?.addOnsDisabled ?? false
+            let addOns = addOnsOff ? "off until the app is reopened" : "on"
+            let styleFix = !addOnsOff && AppSettings.styleFixEnabled ? "on" : "off"
+            let pageScripts = !addOnsOff && AppSettings.pageScriptsEnabled ? "on" : "off"
+            let trackers = !addOnsOff && (self?.blockList.isEnabled ?? false) ? "on" : "off"
+            let power = ProcessInfo.processInfo.isLowPowerModeEnabled ? "on" : "off"
+            let thermal: String
+            switch ProcessInfo.processInfo.thermalState {
+            case .nominal: thermal = "nominal"
+            case .fair: thermal = "fair"
+            case .serious: thermal = "serious"
+            case .critical: thermal = "critical"
+            @unknown default: thermal = "unknown"
+            }
+            let appState = "App state: add-ons \(addOns), style fix \(styleFix), page scripts \(pageScripts), tracker blocking \(trackers). Low Power Mode \(power), thermal state \(thermal). \(settle)"
             guard let web = self?.webView else {
                 DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
                 return
@@ -737,7 +755,9 @@ final class WebViewController: UIViewController {
                 // The first line names the page. Adding the time keeps two runs from merging in the debug log.
                 let lines = ((result as? String) ?? "No result").components(separatedBy: "\n")
                 let stamp = DebugLog.timestamp.string(from: Date())
-                DebugLog.shared.info("Page activity", (lines.first ?? "Result") + " at " + stamp,
+                // The probe names the page by its address, which the test page doesn't have.
+                let title = onTestPage ? "Result for the test page" : (lines.first ?? "Result")
+                DebugLog.shared.info("Page activity", title + " at " + stamp,
                                      details: ([appState] + Array(lines.dropFirst())).joined(separator: "\n"))
             }
         }
@@ -785,8 +805,8 @@ final class WebViewController: UIViewController {
                 + (addOnsDisabled ? "off until the app is reopened" : "on"),
             "Style sheets loaded through the iOS 17 fix: \(styleSheetFetcher.loadedSheets), fixed: "
                 + (styleSheetFetcher.fixedSheets.isEmpty ? "none" : styleSheetFetcher.fixedSheets.joined(separator: ", ")),
-            "iOS 17 style fix: \(AppSettings.styleFixEnabled ? "on" : "off")"
-                + ", page scripts: \(AppSettings.pageScriptsEnabled ? "on" : "off")",
+            "iOS 17 style fix: \(!addOnsDisabled && AppSettings.styleFixEnabled ? "on" : "off")"
+                + ", page scripts: \(!addOnsDisabled && AppSettings.pageScriptsEnabled ? "on" : "off")",
             "Tracker blocking: \(blockList.isEnabled ? "on" : "off"), \(blockList.hosts.count) addresses",
             "Current page: " + currentPage,
             appData,
@@ -953,6 +973,8 @@ extension WebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         errorView.isHidden = true
+        // A link on the test page, "Back to Claude", leaves it without going through load(_:).
+        if let scheme = webView.url?.scheme, scheme == "http" || scheme == "https" { showingTestPage = false }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

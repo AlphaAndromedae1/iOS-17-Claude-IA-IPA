@@ -248,6 +248,10 @@ enum PageScripts {
       var lagTimer = null, lastTick = 0, ticks = 0, lateMs = 0, stalls = [], frameGaps = [], lates = [];
       var headAdded = {}, headRemoved = {}, headSites = {};
       var timeline = {};
+      // The window has three phases: before the pause, paused (the page's running animations are paused), and after.
+      var PHASES = ["before", "paused", "after"];
+      var phase = "before", pausedAnims = [], pausedNames = {}, repauses = 0, pauseInfo = null;
+      var lateBy = {}, timeBy = {}, frameBy = {}, flushBy = {};
       // When the last resource load happened, whether or not the window is open.
       var lastLoadAt = performance.now();
 
@@ -280,7 +284,7 @@ enum PageScripts {
       function label(el) {
         var name = el.tagName ? el.tagName.toLowerCase() : "node";
         var cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
-        return (el.id ? name + "#" + el.id : name + (cls ? "." + cls : "")).slice(0, 60);
+        return redact(el.id ? name + "#" + el.id : name + (cls ? "." + cls : ""), true).slice(0, 60);
       }
       // Ids are shortened. A run of letters, digits and hyphens counts as an id, unless keepHyphens is set: then only
       // runs of 20 or more letters and digits do, so Claude's bundle names (public file names) stay readable.
@@ -305,7 +309,7 @@ enum PageScripts {
         if (node.nodeType !== 1) return "node type " + node.nodeType;
         var copyOf = node.getAttribute("data-claude-web-fixed");
         if (copyOf) return "style-fix copy of " + fileOf(copyOf, true);
-        var detail = node.getAttribute("rel") || node.getAttribute("type") || node.getAttribute("name") || "";
+        var detail = redact(node.getAttribute("rel") || node.getAttribute("type") || node.getAttribute("name") || "", true);
         var file = node.getAttribute("href") || node.getAttribute("src");
         return node.tagName.toLowerCase() + (detail ? " " + detail : "") + (file ? " " + fileOf(file, true) : "");
       }
@@ -318,7 +322,7 @@ enum PageScripts {
           if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("timeCall") !== -1 || line.indexOf("<anonymous>") !== -1 ||
               line.indexOf("[native code]") !== -1) continue;
           var m = line.match(/([^\/\s(@]+):(\d+):\d+/);
-          return m ? m[1] + ":" + m[2] : line.slice(0, 80);
+          return m ? redact(m[1], true) + ":" + m[2] : redact(line.slice(0, 80), true);
         }
         return "unknown";
       }
@@ -329,7 +333,7 @@ enum PageScripts {
           var line = lines[i].trim();
           if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("timeCall") !== -1 || line.indexOf("<anonymous>") !== -1 ||
               line.indexOf("[native code]") !== -1) continue;
-          out.push(line.replace(/^at /, "").slice(0, 100));
+          out.push(redact(line.replace(/^at /, ""), true).slice(0, 100));
         }
         return out.length ? out.join(" < ") : "unknown";
       }
@@ -702,8 +706,11 @@ enum PageScripts {
         lastTick = t;
         ticks += 1;
         if (!active) return;
+        updatePhase(t - startedAt);
         var late = gap - 100;
         lates.push(Math.max(0, late));
+        timeBy[phase] += gap;
+        lateBy[phase].push(Math.max(0, late));
         if (late > 0) {
           lateMs += late;
           tl("main thread late ms", late);
@@ -712,20 +719,85 @@ enum PageScripts {
         if (ticks % 50 === 0) {  // every 5 seconds
           samples.push(total(cwpRunning()));
           nodeSamples.push(document.getElementsByTagName("*").length);
-          frameBurst();
         }
+        if (ticks % 50 === 25) frameBurst();  // half-way between the samples, so no burst straddles a phase change
+        if (ticks % 10 === 0) layoutFlush();  // once a second
       }
       // Ten frames in a row: how long the screen takes to draw each one. Idle frames take the display's
       // refresh interval; longer gaps mean the frame was slow to draw.
       function frameBurst() {
         if (!nativeRaf) return;
-        var frames = 0, last = 0;
+        var frames = 0, last = 0, at = phase;
         nativeRaf(function cwpFrames(time) {
-          if (last) frameGaps.push(time - last);
+          if (last) { frameGaps.push(time - last); frameBy[at].push(time - last); }
           last = time;
           frames += 1;
           if (frames < 10 && active) nativeRaf(cwpFrames);
         });
+      }
+
+      // Pausing the page's running animations for the middle ten seconds (10 s to 20 s) of the window, to see
+      // whether they keep the page's thread busy. Only animations that are running get paused, and only those
+      // get resumed. Any the page starts while paused are paused too, and counted.
+      function resetPhases() {
+        PHASES.forEach(function (p) { lateBy[p] = []; timeBy[p] = 0; frameBy[p] = []; flushBy[p] = []; });
+        phase = "before"; pausedAnims = []; pausedNames = {}; repauses = 0; pauseInfo = null;
+      }
+      function runningAnimations() {
+        return (document.getAnimations ? document.getAnimations() : []).filter(function (a) { return a.playState === "running"; });
+      }
+      // The property names an animation changes, from its keyframes. Animations that change only opacity or
+      // transform can run off the main thread, so this helps read the result.
+      function propsOf(a) {
+        var names = {};
+        try {
+          a.effect.getKeyframes().forEach(function (k) {
+            Object.keys(k).forEach(function (p) {
+              if (["offset", "easing", "composite", "computedOffset"].indexOf(p) === -1) names[p] = true;
+            });
+          });
+        } catch (e) {}
+        return Object.keys(names).join("/") || "none";
+      }
+      function pauseAnimations() {
+        var running = runningAnimations();
+        running.forEach(function (a) {
+          bump(pausedNames, animationKey(a) + " [" + propsOf(a) + "]");
+          a.pause();
+          pausedAnims.push(a);
+        });
+        pauseInfo = { count: running.length, left: runningAnimations().length };
+        phase = "paused";
+      }
+      function sweepPaused() {
+        runningAnimations().forEach(function (a) {
+          a.pause();
+          pausedAnims.push(a);
+          repauses += 1;
+        });
+      }
+      function releaseAnimations() {
+        pausedAnims.forEach(function (a) { if (a.playState === "paused") a.play(); });
+        pausedAnims = [];
+      }
+      function updatePhase(elapsed) {
+        if (phase === "before" && elapsed >= 10000) pauseAnimations();
+        else if (phase === "paused" && elapsed >= 20000) { releaseAnimations(); phase = "after"; }
+        else if (phase === "paused") sweepPaused();
+      }
+      // Forces the browser to bring its styles and layout up to date, and times it. Idle, this takes next to
+      // nothing; if something changes the styles every frame, this is the cost of working them out.
+      function layoutFlush() {
+        var t = now();
+        void document.documentElement.offsetHeight;
+        var ms = now() - t;
+        flushBy[phase].push(ms);
+        tl("layout flush ms", ms);
+      }
+      function median(list) {
+        if (!list.length) return null;
+        var sorted = list.slice().sort(function (a, b) { return a - b; });
+        return sorted[Math.floor(sorted.length / 2)];
       }
 
       window.__claudeWebProbe = {
@@ -738,6 +810,7 @@ enum PageScripts {
           longTasks = 0; longTaskMs = 0;
           headAdded = {}; headRemoved = {}; headSites = {};
           lateMs = 0; stalls = []; frameGaps = []; lates = []; timeline = {};
+          resetPhases();
           startPage = pageState();
           startQuiet = now() - lastLoadAt;
           startSnapshot = snapshot();
@@ -751,6 +824,8 @@ enum PageScripts {
         end: function cwpEnd() {
           active = false;
           if (lagTimer !== null) nativeClearInterval(lagTimer);
+          // If the window ends during the pause, the page's animations go back to running now.
+          releaseAnimations();
           var secs = Math.max(1, (now() - startedAt) / 1000);
           var endRunning = cwpRunning();
           var endSnapshot = snapshot();
@@ -791,6 +866,24 @@ enum PageScripts {
               return k + " " + (k.slice(-2) === "ms" ? row[k].toFixed(1) : Math.round(row[k]));
             }).join(", ");
           });
+          var pausedLine = pauseInfo && phase === "after"
+            ? "Animations paused from 10 s to 20 s: " + pauseInfo.count + " running when paused, " + pauseInfo.left
+              + " still running just after, " + repauses + " started and paused during the pause. Kinds: " + topMap(pausedNames, 6) + "."
+            : "Animations paused from 10 s to 20 s: not completed, because the window ended first.";
+          var phaseLines = PHASES.map(function (p) {
+            var l = lateBy[p] || [], late = l.reduce(function (s, x) { return s + x; }, 0), time = timeBy[p] || 0;
+            if (!time) return "  " + p + ": not reached";
+            var med = median(l), fg = median(frameBy[p] || []), fl = median(flushBy[p] || []);
+            return "  " + p + " (" + (time / 1000).toFixed(1) + " s): " + late.toFixed(0) + " ms late, "
+              + (100 * late / time).toFixed(1) + "% of the time; median tick " + (med === null ? 0 : med).toFixed(1)
+              + " ms late; frame gap median " + (fg === null ? "none" : fg.toFixed(1) + " ms")
+              + "; layout flush median " + (fl === null ? "none" : fl.toFixed(2) + " ms") + ".";
+          });
+          var allFlushes = [].concat.apply([], PHASES.map(function (p) { return flushBy[p] || []; }));
+          var flushLine = allFlushes.length
+            ? allFlushes.length + " flushes, median " + median(allFlushes).toFixed(2) + " ms, slowest "
+              + Math.max.apply(null, allFlushes).toFixed(2) + " ms, " + allFlushes.filter(function (f) { return f > 16; }).length + " over 16 ms"
+            : "none";
           var lines = [
             "Result for " + location.host + redact(location.pathname, false),
             "Measured " + secs.toFixed(0) + " s. Visible: " + document.visibilityState + ". Reduced motion: " + reduced + ".",
@@ -806,6 +899,10 @@ enum PageScripts {
               + " ms of the lateness is above that median. Stalls of 50 ms or more: " + stalls.length
               + (stallList.length ? "; longest " + stallList.join(", ") : "") + ".",
             "Frames drawn in bursts of ten every 5 s: " + frameLine + ".",
+            pausedLine,
+            "Phases of the window (before, paused, after):",
+            phaseLines.join("\n"),
+            "Layout flushes, once a second: " + flushLine + ".",
             "Top callbacks by time:",
             topBusy.length ? topBusy.join("\n") : "  none",
             "Running animations: " + total(startRunning) + " at the start, " + total(endRunning) + " at the end, samples "
@@ -814,7 +911,7 @@ enum PageScripts {
               + topMap(images, 6) + ". Iframes: " + topMap(frames, 4) + ".",
             "Element count every 5 s: " + (nodeSamples.length ? nodeSamples.join(", ") : "none") + ".",
             "Focused element: " + (focused ? label(focused) : "none") + (caret ? " (text caret possible)" : "") + ".",
-            "Service worker controlling this page: " + (controller ? controller.scriptURL.replace(/[?#].*$/, "") : "none") + ".",
+            "Service worker controlling this page: " + (controller ? redact(controller.scriptURL.replace(/[?#].*$/, ""), true) : "none") + ".",
             "Requests by path: " + topMap(requestPaths, 6) + ".",
             "Resource loads: " + total(resources) + " (" + topMap(resources, 8) + "), " + (resourceBytes / 1024).toFixed(0)
               + " KB over the network, " + resourceCached + " with no bytes (from cache or failed).",
