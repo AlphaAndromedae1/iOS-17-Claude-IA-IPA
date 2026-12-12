@@ -39,6 +39,8 @@ final class WebViewController: UIViewController {
     private var crashDates: [Date] = []
     fileprivate var stopLog: [(date: Date, reason: String)] = []
     private var pagesFinished = 0
+    /// Set by Settings > Measure the Page for the one reload it measures; cleared once that page has loaded.
+    private var probeArmed = false
     /// Set by Troubleshoot > Reload Without Add-ons, until the app is next opened.
     private var addOnsDisabled = false
     private var reloadWhenActive = false
@@ -193,6 +195,10 @@ final class WebViewController: UIViewController {
     /// Adds the page scripts that Settings > Blocking has switched on. Takes effect on the next page load.
     private func installUserScripts(on content: WKUserContentController) {
         content.removeAllUserScripts()
+        if probeArmed {
+            content.addUserScript(WKUserScript(source: PageScripts.pageProbe, injectionTime: .atDocumentStart,
+                                               forMainFrameOnly: true))
+        }
         guard !addOnsDisabled else { return }
         func add(_ source: String, _ time: WKUserScriptInjectionTime, mainFrameOnly: Bool = true) {
             content.addUserScript(WKUserScript(source: source, injectionTime: time, forMainFrameOnly: mainFrameOnly))
@@ -678,20 +684,33 @@ final class WebViewController: UIViewController {
         webView?.loadHTMLString(Self.testPageHTML, baseURL: nil)
     }
 
-    /// Settings > Measure the Page: runs PageScripts.activityProbe in the page, then logs what it counted.
-    /// Nothing is installed on the page or kept after the 30 seconds.
+    /// Settings > Measure the Page: reloads the page with the probe installed at document start, then
+    /// measures 30 seconds once the page has settled. The reload is the only change; the probe is gone
+    /// from later loads.
     private func measurePage() {
         guard let webView = webView else { return }
-        DebugLog.shared.info("Page activity", "Measuring the page for 30 seconds. Leave it untouched.")
-        webView.evaluateJavaScript(PageScripts.activityProbe) { _, _ in }
+        probeArmed = true
+        installUserScripts(on: webView.configuration.userContentController)
+        DebugLog.shared.info("Page activity", "Reloading the page to measure it. Stay in the app for about 45 seconds.")
+        reloadPage()
+    }
+
+    /// Waits for the reloaded page to settle, measures 30 seconds with the probe, then logs what it counted.
+    private func runProbeMeasurement() {
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 31_000_000_000)
-            guard let self = self, let web = self.webView else {
-                DebugLog.shared.info("Page activity", "No result: the app went to the background during the 30 seconds")
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard let web = self?.webView else {
+                DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
+                return
+            }
+            web.evaluateJavaScript("window.__claudeWebProbe && window.__claudeWebProbe.begin()") { _, _ in }
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard let web = self?.webView else {
+                DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
                 return
             }
             web.evaluateJavaScript(
-                "window.__claudeWebProbeResult || 'Result for the page: it reloaded during the 30 seconds'"
+                "window.__claudeWebProbe ? window.__claudeWebProbe.end() : 'No result: the probe was not on this page'"
             ) { result, _ in
                 // The first line names the page. Adding the time keeps two runs from merging in the debug log.
                 let lines = ((result as? String) ?? "No result").components(separatedBy: "\n")
@@ -906,6 +925,12 @@ extension WebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pagesFinished += 1
+        if probeArmed {
+            // The probe is in this page already. Take it out of the scripts for later loads.
+            probeArmed = false
+            installUserScripts(on: webView.configuration.userContentController)
+            runProbeMeasurement()
+        }
         DebugLog.shared.info("Loading", "Finished \(Self.shortAddress(webView.url))")
         if reportMemoryAfterLoad {
             reportMemoryAfterLoad = false

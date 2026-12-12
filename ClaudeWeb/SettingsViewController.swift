@@ -184,7 +184,7 @@ final class SettingsViewController: UITableViewController {
             content.text = "Load a Test Page"
             content.textProperties.color = .accent
         case .measurePage:
-            content.text = "Measure the Page for 30 Seconds"
+            content.text = "Measure the Page (Reloads, About 45 Seconds)"
             content.textProperties.color = .accent
         case .reloadWithoutAddOns:
             content.text = "Reload Without Add-ons"
