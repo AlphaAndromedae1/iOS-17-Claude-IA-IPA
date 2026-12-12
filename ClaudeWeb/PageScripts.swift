@@ -222,4 +222,177 @@ enum PageScripts {
       [0, 600, 1500, 4000].forEach(function (ms) { setTimeout(schedule, ms); });
     })();
     """#
+
+    /// Settings > Measure the Page: counts what the page does for 30 seconds. Run once with
+    /// evaluateJavaScript, so it doesn't add a user script or change how the page renders.
+    static let activityProbe = #"""
+    (function () {
+      if (window.__claudeWebProbeRunning) return "Already measuring";
+      window.__claudeWebProbeRunning = true;
+      window.__claudeWebProbeResult = "";
+
+      var seconds = 30;
+      var realTimeout = window.setTimeout;
+      var rafCount = 0, timerStarts = {}, timeoutCount = 0, intervalCount = 0;
+      var requestCount = 0, requestPaths = {}, socketCount = 0, streamCount = 0;
+      var changeCount = 0, changeTypes = {}, attributes = {}, targets = {};
+      var messageCount = 0, parseCount = 0, readCount = 0;
+      var undo = [];
+
+      function count(map, key) { map[key] = (map[key] || 0) + 1; }
+      function total(map) { return Object.keys(map).reduce(function (sum, k) { return sum + map[k]; }, 0); }
+      function top(map, n) {
+        var keys = Object.keys(map).sort(function (a, b) { return map[b] - map[a]; }).slice(0, n);
+        return keys.length ? keys.map(function (k) { return k + " ×" + map[k]; }).join(", ") : "none";
+      }
+      function label(el) {
+        var name = el.tagName ? el.tagName.toLowerCase() : "node";
+        var cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
+        return (el.id ? name + "#" + el.id : name + (cls ? "." + cls : "")).slice(0, 60);
+      }
+      function delayBucket(ms) {
+        ms = Number(ms) || 0;
+        return ms <= 20 ? "<=20 ms" : ms <= 250 ? "<=250 ms" : ms <= 1000 ? "<=1 s" : ">1 s";
+      }
+      function pathOf(input) {
+        var raw = typeof input === "string" ? input : (input && input.url) || String(input || "");
+        try {
+          var u = new URL(raw, location.href);
+          return u.host + u.pathname.replace(/[A-Za-z0-9_-]{16,}/g, "{id}");
+        } catch (e) { return "unreadable"; }
+      }
+      function wrap(owner, name, trap) {
+        var original = owner[name];
+        if (typeof original !== "function") return;
+        var proxy = new Proxy(original, trap);
+        owner[name] = proxy;
+        undo.push(function () { if (owner[name] === proxy) owner[name] = original; });
+      }
+      function animationKey(a) {
+        var target = a.effect && a.effect.target;
+        var where = target && target.tagName ? label(target) : "unknown element";
+        if (a.animationName) return "animation " + a.animationName + " on " + where;
+        if (a.transitionProperty) return "transition " + a.transitionProperty + " on " + where;
+        return "other on " + where;
+      }
+      function runningAnimations() {
+        var running = {};
+        (document.getAnimations ? document.getAnimations() : []).forEach(function (a) {
+          if (a.playState === "running") count(running, animationKey(a));
+        });
+        return running;
+      }
+
+      wrap(window, "requestAnimationFrame", {
+        apply: function (target, self, args) {
+          var cb = args[0];
+          if (typeof cb === "function") args[0] = function (t) { rafCount += 1; return cb.call(this, t); };
+          return Reflect.apply(target, self, args);
+        }
+      });
+      wrap(window, "setTimeout", {
+        apply: function (target, self, args) {
+          var cb = args[0];
+          count(timerStarts, delayBucket(args[1]));
+          if (typeof cb === "function") args[0] = function () { timeoutCount += 1; return cb.apply(this, arguments); };
+          return Reflect.apply(target, self, args);
+        }
+      });
+      wrap(window, "setInterval", {
+        apply: function (target, self, args) {
+          var cb = args[0];
+          count(timerStarts, "interval " + delayBucket(args[1]));
+          if (typeof cb === "function") args[0] = function () { intervalCount += 1; return cb.apply(this, arguments); };
+          return Reflect.apply(target, self, args);
+        }
+      });
+      wrap(window, "fetch", {
+        apply: function (target, self, args) {
+          requestCount += 1;
+          count(requestPaths, pathOf(args[0]));
+          return Reflect.apply(target, self, args);
+        }
+      });
+      wrap(XMLHttpRequest.prototype, "open", {
+        apply: function (target, self, args) {
+          requestCount += 1;
+          count(requestPaths, pathOf(args[1]));
+          return Reflect.apply(target, self, args);
+        }
+      });
+      wrap(window, "WebSocket", {
+        construct: function (target, args, newTarget) {
+          socketCount += 1;
+          return Reflect.construct(target, args, newTarget);
+        }
+      });
+      wrap(window, "EventSource", {
+        construct: function (target, args, newTarget) {
+          streamCount += 1;
+          return Reflect.construct(target, args, newTarget);
+        }
+      });
+
+      // Work that was already running before the probe started: these are prototype methods, so
+      // wrapping them also counts calls from objects created earlier (React's scheduler, open streams).
+      if (window.MessagePort) {
+        wrap(MessagePort.prototype, "postMessage", {
+          apply: function (target, self, args) { messageCount += 1; return Reflect.apply(target, self, args); }
+        });
+      }
+      if (window.ReadableStreamDefaultReader) {
+        wrap(ReadableStreamDefaultReader.prototype, "read", {
+          apply: function (target, self, args) { readCount += 1; return Reflect.apply(target, self, args); }
+        });
+      }
+      wrap(JSON, "parse", {
+        apply: function (target, self, args) { parseCount += 1; return Reflect.apply(target, self, args); }
+      });
+
+      var observer = new MutationObserver(function (list) {
+        for (var i = 0; i < list.length; i++) {
+          var m = list[i];
+          changeCount += 1;
+          count(changeTypes, m.type);
+          if (m.type === "attributes") count(attributes, m.attributeName);
+          var el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+          if (el) count(targets, label(el));
+        }
+      });
+      observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+
+      var reduced = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)").matches : "unknown";
+      var pageState = document.visibilityState;
+      var animationsStart = runningAnimations();
+      var startedAt = Date.now();
+
+      realTimeout(function () {
+        observer.disconnect();
+        undo.forEach(function (restore) { restore(); });
+        var secs = Math.max(1, (Date.now() - startedAt) / 1000);
+        var animationsEnd = runningAnimations();
+        window.__claudeWebProbeResult = [
+          "Result for " + location.host + location.pathname.replace(/[A-Za-z0-9_-]{16,}/g, "{id}"),
+          "Measured " + secs.toFixed(0) + " s. Page " + pageState + ", reduced motion: " + reduced + ".",
+          "Running animations: " + total(animationsStart) + " at the start, " + total(animationsEnd)
+            + " at the end. Top: " + top(animationsEnd, 6) + ".",
+          "requestAnimationFrame callbacks: " + rafCount + " (" + (rafCount / secs).toFixed(1) + " a second).",
+          "Timer callbacks fired: " + timeoutCount + " from setTimeout, " + intervalCount
+            + " from setInterval. Timers started by delay: " + top(timerStarts, 6) + ".",
+          "Requests started: " + requestCount + " (" + (requestCount / secs).toFixed(2) + " a second). Top: "
+            + top(requestPaths, 6) + ".",
+          "WebSockets opened: " + socketCount + ". EventSource streams opened: " + streamCount + ".",
+          "Messages posted between scripts: " + messageCount + " (" + (messageCount / secs).toFixed(1)
+            + " a second). JSON parses: " + parseCount + ". Stream reads: " + readCount + ".",
+          "DOM changes: " + changeCount + " (" + (changeCount / secs).toFixed(1) + " a second). By type: "
+            + top(changeTypes, 3) + ".",
+          "Attributes changed: " + top(attributes, 6) + ".",
+          "Most changed elements: " + top(targets, 6) + "."
+        ].join("\n");
+        window.__claudeWebProbeRunning = false;
+      }, seconds * 1000);
+
+      return "Measuring for " + seconds + " seconds";
+    })();
+    """#
 }

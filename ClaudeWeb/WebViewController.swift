@@ -660,6 +660,7 @@ final class WebViewController: UIViewController {
                 }
             ),
             loadTestPage: { [weak self] in self?.loadTestPage() },
+            measurePage: { [weak self] in self?.measurePage() },
             reloadWithoutAddOns: { [weak self] in self?.reloadWithoutAddOns() },
             clearCache: { [weak self] in self?.clearCache() },
             signOutAndReset: { [weak self] in self?.signOutAndReset() }
@@ -675,6 +676,30 @@ final class WebViewController: UIViewController {
         errorView.isHidden = true
         spinner.startAnimating()
         webView?.loadHTMLString(Self.testPageHTML, baseURL: nil)
+    }
+
+    /// Settings > Measure the Page: runs PageScripts.activityProbe in the page, then logs what it counted.
+    /// Nothing is installed on the page or kept after the 30 seconds.
+    private func measurePage() {
+        guard let webView = webView else { return }
+        DebugLog.shared.info("Page activity", "Measuring the page for 30 seconds. Leave it untouched.")
+        webView.evaluateJavaScript(PageScripts.activityProbe) { _, _ in }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 31_000_000_000)
+            guard let self = self, let web = self.webView else {
+                DebugLog.shared.info("Page activity", "No result: the app went to the background during the 30 seconds")
+                return
+            }
+            web.evaluateJavaScript(
+                "window.__claudeWebProbeResult || 'Result for the page: it reloaded during the 30 seconds'"
+            ) { result, _ in
+                // The first line names the page. Adding the time keeps two runs from merging in the debug log.
+                let lines = ((result as? String) ?? "No result").components(separatedBy: "\n")
+                let stamp = DebugLog.timestamp.string(from: Date())
+                DebugLog.shared.info("Page activity", (lines.first ?? "Result") + " at " + stamp,
+                                     details: lines.dropFirst().joined(separator: "\n"))
+            }
+        }
     }
 
     /// Takes out everything the app adds to the page (both scripts and the tracker block list) until

@@ -18,6 +18,7 @@ final class SettingsViewController: UITableViewController {
         var styleFix: Toggle
         var pageScripts: Toggle
         var loadTestPage: () -> Void
+        var measurePage: () -> Void
         var reloadWithoutAddOns: () -> Void
         var clearCache: () -> Void
         var signOutAndReset: () -> Void
@@ -26,7 +27,7 @@ final class SettingsViewController: UITableViewController {
     private enum Row {
         case info(title: String, value: () -> String)
         case toggle(title: String, toggle: Toggle)
-        case debugLog, copyDiagnostics, loadTestPage, reloadWithoutAddOns
+        case debugLog, copyDiagnostics, loadTestPage, measurePage, reloadWithoutAddOns
         case privacyReport
         case clearCache, signOutAndReset
     }
@@ -64,7 +65,7 @@ final class SettingsViewController: UITableViewController {
             title: "Debugging",
             footer: "The debug log records page loads, load errors, the page crashing and why, JavaScript errors "
                 + "from claude.ai and what the iOS 17 style fix did. It stays on this phone.",
-            rows: [.debugLog, .copyDiagnostics, .loadTestPage, .reloadWithoutAddOns]
+            rows: [.debugLog, .copyDiagnostics, .loadTestPage, .measurePage, .reloadWithoutAddOns]
         ),
         Section(
             title: "Storage",
@@ -182,6 +183,9 @@ final class SettingsViewController: UITableViewController {
         case .loadTestPage:
             content.text = "Load a Test Page"
             content.textProperties.color = .accent
+        case .measurePage:
+            content.text = "Measure the Page for 30 Seconds"
+            content.textProperties.color = .accent
         case .reloadWithoutAddOns:
             content.text = "Reload Without Add-ons"
             content.textProperties.color = .accent
@@ -217,6 +221,8 @@ final class SettingsViewController: UITableViewController {
             )
         case .loadTestPage:
             closeThen(actions.loadTestPage)
+        case .measurePage:
+            closeThen(actions.measurePage)
         case .reloadWithoutAddOns:
             closeThen(actions.reloadWithoutAddOns)
         case .privacyReport:
