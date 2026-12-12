@@ -691,7 +691,7 @@ final class WebViewController: UIViewController {
         guard let webView = webView else { return }
         probeArmed = true
         installUserScripts(on: webView.configuration.userContentController)
-        DebugLog.shared.info("Page activity", "Reloading the page to measure it. Stay in the app for about 45 seconds.")
+        DebugLog.shared.info("Page activity", "Reloading the page to measure it. Stay in the app until the result is logged: about 45 seconds, longer if the page keeps loading.")
         reloadPage()
     }
 
@@ -699,24 +699,56 @@ final class WebViewController: UIViewController {
     private func runProbeMeasurement() {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard self?.webView != nil else {
+                DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
+                return
+            }
+            // Then wait until the page has stopped loading code and styles (no such loads for 5 seconds), for up to a
+            // minute more, so the window measures a page that is idle. Polling doesn't count, so a page that polls
+            // still settles.
+            let quietScript = "window.__claudeWebProbe ? window.__claudeWebProbe.quietFor() : 0"
+            var waited = 0
+            var quiet = (await self?.probeNumber(quietScript)) ?? 0
+            while quiet < 5000 && waited < 60 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                waited += 1
+                quiet = (await self?.probeNumber(quietScript)) ?? 0
+            }
+            let settle = quiet >= 5000
+                ? "The page settled after \(waited) s and had been quiet for \(Int(quiet / 1000)) s."
+                : "The page did not settle within \(waited) s (its last load was \(Int(quiet / 1000)) s ago); measuring anyway."
+            let addOns = (self?.addOnsDisabled ?? false) ? "off until the app is reopened" : "on"
+            let styleFix = AppSettings.styleFixEnabled ? "on" : "off"
+            let pageScripts = AppSettings.pageScriptsEnabled ? "on" : "off"
+            let appState = "App state: add-ons \(addOns), style fix \(styleFix), page scripts \(pageScripts). \(settle)"
             guard let web = self?.webView else {
                 DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
                 return
             }
             web.evaluateJavaScript("window.__claudeWebProbe && window.__claudeWebProbe.begin()") { _, _ in }
             try? await Task.sleep(nanoseconds: 30_000_000_000)
-            guard let web = self?.webView else {
+            guard let page = self?.webView else {
                 DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
                 return
             }
-            web.evaluateJavaScript(
+            page.evaluateJavaScript(
                 "window.__claudeWebProbe ? window.__claudeWebProbe.end() : 'No result: the probe was not on this page'"
             ) { result, _ in
                 // The first line names the page. Adding the time keeps two runs from merging in the debug log.
                 let lines = ((result as? String) ?? "No result").components(separatedBy: "\n")
                 let stamp = DebugLog.timestamp.string(from: Date())
                 DebugLog.shared.info("Page activity", (lines.first ?? "Result") + " at " + stamp,
-                                     details: lines.dropFirst().joined(separator: "\n"))
+                                     details: ([appState] + Array(lines.dropFirst())).joined(separator: "\n"))
+            }
+        }
+    }
+
+    /// Runs a probe call in the page and returns its number, or 0 when the page has no probe.
+    private func probeNumber(_ script: String) async -> Double {
+        guard let web = webView else { return 0 }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Double, Never>) in
+            web.evaluateJavaScript(script) { result, _ in
+                continuation.resume(returning: (result as? NSNumber)?.doubleValue ?? 0)
             }
         }
     }

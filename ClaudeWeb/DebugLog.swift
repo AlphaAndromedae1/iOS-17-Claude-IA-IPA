@@ -61,7 +61,7 @@ final class DebugLog: NSObject {
 
     func add(_ level: Entry.Level, _ category: String, _ message: String, details: String? = nil) {
         let message = String(message.prefix(500))
-        let details = details.map { String($0.prefix(8000)) }
+        let details = details.map { String($0.prefix(20000)) }  // long enough for the page probe's report
 
         if let index = entries.suffix(20).lastIndex(where: {
             $0.level == level && $0.category == category && $0.message == message

@@ -230,36 +230,48 @@ enum PageScripts {
     (function cwpInstall() {
       if (window.__claudeWebProbe) return;
 
-      // Saved before anything is wrapped, so the probe's own timers and observers aren't counted.
+      // Saved before anything is wrapped, so the probe's own timers, frames and observers aren't counted.
       var nativeSetInterval = window.setInterval.bind(window);
       var nativeClearInterval = window.clearInterval.bind(window);
+      var nativeRaf = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
       var nativeAddEventListener = EventTarget.prototype.addEventListener;
       var NativeMutationObserver = window.MutationObserver;
       var listenerWrappers = new WeakMap();
 
-      var active = false, startedAt = 0, startRunning = {};
-      var counts = {}, requestPaths = {}, eventTypes = {}, busy = {};
-      var resources = {}, domTypes = {}, domAttrs = {}, domTargets = {}, samples = [];
+      var active = false, startedAt = 0, startRunning = {}, startPage = "", startSnapshot = "", startQuiet = 0;
+      var counts = {}, requestPaths = {}, eventTypes = {}, busy = {}, messages = [];
+      var resources = {}, resourceNames = {}, resourceList = [], resourceBytes = 0, resourceCached = 0;
+      var domTypes = {}, domAttrs = {}, domTargets = {}, samples = [], nodeSamples = [];
       var longTasks = 0, longTaskMs = 0, longtaskSupported = false;
       var undo = [];
       var childTime = 0;
-      var sampler = null;
+      var lagTimer = null, lastTick = 0, ticks = 0, lateMs = 0, stalls = [], frameGaps = [], lates = [];
       var headAdded = {}, headRemoved = {}, headSites = {};
+      var timeline = {};
+      // When the last resource load happened, whether or not the window is open.
+      var lastLoadAt = performance.now();
 
       function now() { return performance.now(); }
-      function bump(map, key, n) { map[key] = (map[key] || 0) + (n || 1); }
+      function bump(map, key, n) { map[key] = (map[key] || 0) + (n === undefined ? 1 : n); }
       function count(key, n) { if (active) bump(counts, key, n); }
       function countPath(map, key) { if (active) bump(map, key); }
+      // One row per second of the window, so bursts of activity can be lined up against each other.
+      function tl(key, n) {
+        if (!active) return;
+        var second = Math.floor((now() - startedAt) / 1000);
+        bump(timeline[second] || (timeline[second] = {}), key, n);
+      }
       function spend(where, ms) {
         var b = busy[where] || (busy[where] = { ms: 0, n: 0 });
         b.ms += ms;
         b.n += 1;
+        tl("callback ms", ms);
       }
       function pathOf(input) {
         var raw = typeof input === "string" ? input : (input && input.url) || String(input || "");
         try {
           var u = new URL(raw, location.href);
-          return u.host + u.pathname.replace(/[A-Za-z0-9_-]{16,}/g, "{id}");
+          return u.host + redact(u.pathname, u.host === ASSETS_HOST);
         } catch (e) { return "unreadable"; }
       }
       function hostOf(url) {
@@ -270,28 +282,54 @@ enum PageScripts {
         var cls = typeof el.className === "string" ? el.className.trim().split(/\s+/)[0] : "";
         return (el.id ? name + "#" + el.id : name + (cls ? "." + cls : "")).slice(0, 60);
       }
+      // Ids are shortened. A run of letters, digits and hyphens counts as an id, unless keepHyphens is set: then only
+      // runs of 20 or more letters and digits do, so Claude's bundle names (public file names) stay readable.
+      var ASSETS_HOST = "assets-proxy.anthropic.com";
+      function redact(text, keepHyphens) {
+        var s = String(text).replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "{uuid}");
+        return keepHyphens ? s.replace(/[A-Za-z0-9_]{20,}/g, "{id}") : s.replace(/[A-Za-z0-9_-]{16,}/g, "{id}");
+      }
+      // The last part of a file's address. Code and style files are named in full; other names are shortened.
+      function fileOf(url, code) {
+        var last = String(url || "").split(/[?#]/)[0].split("/").pop() || "";
+        return redact(last, !!code).slice(0, 60) || "(no name)";
+      }
+      // How many names appear more than once, so a retry loop shows apart from loads that happen once each.
+      function repeatedIn(map) {
+        return Object.keys(map).filter(function (k) { return map[k] > 1; }).length;
+      }
+      // What a node in <head> is: its tag, its rel, type or name, and its file. The style fix's own copies are named as such.
+      function headNodeName(node) {
+        if (node.nodeType === 3) return "text";
+        if (node.nodeType === 8) return "comment";
+        if (node.nodeType !== 1) return "node type " + node.nodeType;
+        var copyOf = node.getAttribute("data-claude-web-fixed");
+        if (copyOf) return "style-fix copy of " + fileOf(copyOf, true);
+        var detail = node.getAttribute("rel") || node.getAttribute("type") || node.getAttribute("name") || "";
+        var file = node.getAttribute("href") || node.getAttribute("src");
+        return node.tagName.toLowerCase() + (detail ? " " + detail : "") + (file ? " " + fileOf(file, true) : "");
+      }
       // The page's code that scheduled this call: the first stack frame outside the probe. Frames with no
       // URL (scripts injected by the app) show as "[native code]" or "<anonymous>" and are skipped.
       function cwpWhere() {
         var lines = String(new Error().stack || "").split("\n");
         for (var i = 0; i < lines.length; i++) {
           var line = lines[i].trim();
-          if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("<anonymous>") !== -1 ||
+          if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("timeCall") !== -1 || line.indexOf("<anonymous>") !== -1 ||
               line.indexOf("[native code]") !== -1) continue;
           var m = line.match(/([^\/\s(@]+):(\d+):\d+/);
           return m ? m[1] + ":" + m[2] : line.slice(0, 80);
         }
         return "unknown";
       }
-      // The first few frames outside the probe, so a head insertion can be traced back past the framework.
+      // The frames outside the probe that led to a call, as the browser wrote them: function, file, line, column.
       function cwpStack(depth) {
         var lines = String(new Error().stack || "").split("\n"), out = [];
         for (var i = 0; i < lines.length && out.length < depth; i++) {
           var line = lines[i].trim();
-          if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("<anonymous>") !== -1 ||
+          if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("timeCall") !== -1 || line.indexOf("<anonymous>") !== -1 ||
               line.indexOf("[native code]") !== -1) continue;
-          var m = line.match(/([^\/\s(@]+):(\d+):\d+/);
-          out.push(m ? m[1] + ":" + m[2] : line.slice(0, 80));
+          out.push(line.replace(/^at /, "").slice(0, 100));
         }
         return out.length ? out.join(" < ") : "unknown";
       }
@@ -327,6 +365,13 @@ enum PageScripts {
         owner[name] = replacement;
         undo.push(function () { if (owner[name] === replacement) owner[name] = original; });
       }
+      // A plain count of calls to a method.
+      function countCalls(owner, name, key) {
+        cwpPatch(owner, name, { apply: function cwpCounted(t, s, args) {
+          count(key);
+          return Reflect.apply(t, s, args);
+        } });
+      }
       function cwpHandlerProperty(proto, prop, key) {
         var d = proto && Object.getOwnPropertyDescriptor(proto, prop);
         if (!d || !d.get || !d.set || !d.configurable) return;
@@ -361,6 +406,43 @@ enum PageScripts {
         var keys = Object.keys(map).sort(function (a, b) { return map[b] - map[a]; }).slice(0, n);
         return keys.length ? keys.map(function (k) { return k + " ×" + map[k]; }).join(", ") : "none";
       }
+      // How far the page had got when the window opened: its load timings and first paint.
+      function pageState() {
+        var nav = performance.getEntriesByType ? performance.getEntriesByType("navigation")[0] : null;
+        var paints = performance.getEntriesByType ? performance.getEntriesByType("paint") : [];
+        var paint = paints.map(function (p) { return p.name + " at " + (p.startTime / 1000).toFixed(1) + " s"; }).join(", ");
+        return "ready state " + document.readyState + "; DOMContentLoaded at "
+          + (nav ? (nav.domContentLoadedEventEnd / 1000).toFixed(1) : "?") + " s, load event at "
+          + (nav ? (nav.loadEventEnd / 1000).toFixed(1) : "?") + " s after navigation start; paint: "
+          + (paint || "none reported") + ".";
+      }
+      // What the page's CSS can make the browser work on: rule counts, read once at the start and at the end.
+      function snapshot() {
+        var rules = 0, keyframes = 0, has = 0, backdrop = 0, filter = 0, willChange = 0, fixed = 0, motion = 0, unreadable = 0;
+        function scan(list) {
+          for (var i = 0; i < list.length; i++) {
+            var rule = list[i];
+            if (rule.type === 7) { keyframes += 1; continue; }
+            if (rule.type !== 1) { if (rule.cssRules) scan(rule.cssRules); continue; }
+            rules += 1;
+            var text = rule.cssText || "";
+            if (text.indexOf(":has(") !== -1) has += 1;
+            if (text.indexOf("backdrop-filter") !== -1) backdrop += 1;
+            else if (/[\s{;]filter:/.test(text)) filter += 1;
+            if (text.indexOf("will-change") !== -1) willChange += 1;
+            if (/position:\s*(fixed|sticky)/.test(text)) fixed += 1;
+            if (/(animation|transition)/.test(text)) motion += 1;
+          }
+        }
+        for (var s = 0; s < document.styleSheets.length; s++) {
+          try { scan(document.styleSheets[s].cssRules); } catch (e) { unreadable += 1; }
+        }
+        return "elements " + document.getElementsByTagName("*").length + ", style sheets " + document.styleSheets.length
+          + " (adopted " + (document.adoptedStyleSheets ? document.adoptedStyleSheets.length : 0)
+          + ", unreadable " + unreadable + "), rules " + rules + " (keyframes " + keyframes + ", :has() " + has
+          + ", backdrop-filter " + backdrop + ", filter " + filter + ", will-change " + willChange
+          + ", fixed or sticky " + fixed + ", animation or transition " + motion + ")";
+      }
 
       // Timers and frames. Patching the globals catches every later call, including ones made through
       // references the page saved earlier, because those still look the globals up when they run.
@@ -376,21 +458,36 @@ enum PageScripts {
       } });
       cwpPatch(window, "requestAnimationFrame", { apply: function cwpFrame(t, s, args) {
         if (typeof args[0] === "function") args[0] = cwpTimed(cwpWhere(), args[0], "animation frame fired");
+        count("animation frame requested");
         return Reflect.apply(t, s, args);
       } });
       cwpPatch(window, "requestIdleCallback", { apply: function cwpIdle(t, s, args) {
         if (typeof args[0] === "function") args[0] = cwpTimed(cwpWhere(), args[0], "idle callback fired");
         return Reflect.apply(t, s, args);
       } });
+      countCalls(window, "clearTimeout", "timers cleared");
+      countCalls(window, "clearInterval", "intervals cleared");
+      countCalls(window, "matchMedia", "matchMedia calls");
 
       // Event listeners: every listener the page adds, timed where it was added. Scroll and touch
-      // listeners are passive, so the probe never makes scrolling wait for it.
-      var WINDOW_EVENTS = ["scroll", "wheel", "touchmove", "pointermove", "mousemove", "resize", "animationstart",
-        "animationiteration", "animationend", "transitionrun", "transitionend", "timeupdate", "focus", "blur",
-        "visibilitychange", "storage", "message", "error"];
+      // listeners are passive, so the probe never makes scrolling wait for it. A capture listener on the
+      // window sees every event dispatched in the document, so each type named here is counted.
+      var WINDOW_EVENTS = ["scroll", "wheel", "touchstart", "touchmove", "touchend", "pointerdown", "pointermove",
+        "pointerup", "mousemove", "click", "input", "keydown", "keyup", "focusin", "focusout", "focus", "blur",
+        "contextmenu", "copy", "paste", "resize", "orientationchange", "animationstart", "animationiteration",
+        "animationend", "transitionrun", "transitionend", "timeupdate", "visibilitychange", "pageshow", "pagehide",
+        "online", "offline", "storage", "message", "error", "unhandledrejection", "securitypolicyviolation"];
       WINDOW_EVENTS.forEach(function (type) {
-        nativeAddEventListener.call(window, type, function cwpSeen() { countPath(eventTypes, type); },
-                                    { capture: true, passive: true });
+        nativeAddEventListener.call(window, type, function cwpSeen(e) {
+          countPath(eventTypes, type);
+          if ((type === "error" || type === "unhandledrejection") && messages.length < 8) {
+            var text = "";
+            if (type === "unhandledrejection") text = String((e.reason && e.reason.message) || e.reason || "");
+            else if (e.message) text = String(e.message);
+            else if (e.target && e.target.tagName) text = "failed to load " + e.target.tagName.toLowerCase() + " " + fileOf(e.target.src || e.target.href);
+            messages.push(type + ": " + text.slice(0, 120));
+          }
+        }, { capture: true, passive: true });
       });
       cwpPatch(EventTarget.prototype, "addEventListener", { apply: function cwpListen(t, s, args) {
         var fn = args[1];
@@ -414,7 +511,7 @@ enum PageScripts {
       cwpHandlerProperty(window.EventSource && EventSource.prototype, "onmessage", "EventSource message handler calls");
       cwpHandlerProperty(window.Worker && Worker.prototype, "onmessage", "Worker message handler calls");
 
-      // Observers the page creates. The probe's own observer below uses the native class.
+      // Observers the page creates. The probe's own observers use the native classes.
       ["MutationObserver", "ResizeObserver", "IntersectionObserver"].forEach(function (name) {
         if (!window[name]) return;
         cwpPatch(window, name, { construct: function cwpObserver(t, args, nt) {
@@ -442,7 +539,7 @@ enum PageScripts {
         return Reflect.apply(t, s, args);
       } });
 
-      // Messages between scripts, stream reads and requests.
+      // Messages between scripts, stream reads, requests and storage.
       if (window.MessagePort) cwpPatch(MessagePort.prototype, "postMessage", { apply: function cwpPost(t, s, args) {
         count("messages posted between scripts");
         return Reflect.apply(t, s, args);
@@ -455,26 +552,45 @@ enum PageScripts {
       }
       cwpPatch(window, "fetch", { apply: function cwpFetch(t, s, args) {
         count("requests started");
+        tl("requests", 1);
         countPath(requestPaths, pathOf(args[0]));
         return Reflect.apply(t, s, args);
       } });
       if (window.XMLHttpRequest) {
         cwpPatch(XMLHttpRequest.prototype, "open", { apply: function cwpOpen(t, s, args) {
           count("requests started");
+          tl("requests", 1);
           countPath(requestPaths, pathOf(args[1]));
           return Reflect.apply(t, s, args);
         } });
       }
+      if (window.navigator && window.Navigator) countCalls(Navigator.prototype, "sendBeacon", "beacons sent");
+      if (window.Storage) {
+        countCalls(Storage.prototype, "getItem", "storage reads");
+        countCalls(Storage.prototype, "setItem", "storage writes");
+      }
+      if (window.IDBFactory) countCalls(IDBFactory.prototype, "open", "IndexedDB opens");
+      if (window.CacheStorage) countCalls(CacheStorage.prototype, "open", "Cache API opens");
       if (window.WebAssembly) {
         ["compile", "instantiate", "instantiateStreaming"].forEach(function (name) {
-          cwpPatch(WebAssembly, name, { apply: function cwpWasm(t, s, args) {
-            count("WebAssembly " + name + " calls");
-            return Reflect.apply(t, s, args);
-          } });
+          countCalls(WebAssembly, name, "WebAssembly " + name + " calls");
         });
       }
 
-      // JSON, layout reads, canvas, WebGL, animations, CSS and storage.
+      // Errors and console output: the first few, and how many of each.
+      ["error", "warn"].forEach(function (level) {
+        cwpPatch(window.console, level, { apply: function cwpConsole(t, s, args) {
+          count("console " + level + " calls");
+          if (active && messages.length < 8) {
+            messages.push("console." + level + ": " + Array.prototype.map.call(args, function (a) {
+              return String((a && a.message) || a);
+            }).join(" ").slice(0, 120));
+          }
+          return Reflect.apply(t, s, args);
+        } });
+      });
+
+      // JSON, layout reads, canvas, WebGL, animations, CSS.
       cwpPatch(JSON, "parse", { apply: function cwpParse(t, s, args) { count("JSON parses"); return Reflect.apply(t, s, args); } });
       cwpPatch(JSON, "stringify", { apply: function cwpStringify(t, s, args) { count("JSON stringify calls"); return Reflect.apply(t, s, args); } });
       cwpPatch(window, "getComputedStyle", { apply: function cwpStyle(t, s, args) { count("getComputedStyle calls"); return Reflect.apply(t, s, args); } });
@@ -506,48 +622,40 @@ enum PageScripts {
         count("CSS rules inserted");
         return Reflect.apply(t, s, args);
       } });
-      if (window.Storage) cwpPatch(Storage.prototype, "setItem", { apply: function cwpStore(t, s, args) {
-        count("storage writes");
-        return Reflect.apply(t, s, args);
-      } });
 
-      // Stylesheets and style elements added to or removed from <head>: which file, and where it came from.
-      function headFile(node) {
-        if (node.tagName === "LINK") {
-          var href = String(node.getAttribute("href") || "").split("?")[0];
-          return "link " + (node.rel || "") + " " + (href.split("/").pop() || href || "(no href)");
-        }
-        return "style element";
-      }
-      function isHeadSheet(node) {
-        return !!node && node.nodeType === 1 && (node.tagName === "LINK" || node.tagName === "STYLE");
-      }
-      ["appendChild", "insertBefore"].forEach(function (method) {
-        cwpPatch(Node.prototype, method, { apply: function cwpHeadInsert(t, s, args) {
-          if (active && s && s.tagName === "HEAD" && isHeadSheet(args[0])) {
-            countPath(headAdded, headFile(args[0]));
-            countPath(headSites, cwpStack(3));
+      // Every change to <head>, from the page's own mutation records, so no API can hide one. Then the
+      // calls that made them, for the methods that change the children of an element.
+      ["appendChild", "insertBefore", "replaceChild", "removeChild"].forEach(function (method) {
+        cwpPatch(Node.prototype, method, cwpHeadSite(method));
+      });
+      ["append", "prepend", "replaceChildren", "before", "after", "replaceWith", "remove"].forEach(function (method) {
+        cwpPatch(Element.prototype, method, cwpHeadSite(method));
+      });
+      // Calls that change <head>: the method, and the frames that made the call.
+      function cwpHeadSite(method) {
+        return { apply: function cwpHeadCall(t, s, args) {
+          if (active) {
+            var head = document.head;
+            if (head && (s === head || (s && s.parentNode === head))) countPath(headSites, method + " from " + cwpStack(4));
           }
           return Reflect.apply(t, s, args);
-        } });
-      });
-      cwpPatch(Node.prototype, "removeChild", { apply: function cwpHeadRemove(t, s, args) {
-        if (active && s && s.tagName === "HEAD" && isHeadSheet(args[0])) countPath(headRemoved, headFile(args[0]));
-        return Reflect.apply(t, s, args);
-      } });
-      cwpPatch(Element.prototype, "remove", { apply: function cwpHeadRemoveSelf(t, s, args) {
-        if (active && s && s.parentNode && s.parentNode.tagName === "HEAD" && isHeadSheet(s)) {
-          countPath(headRemoved, headFile(s));
-        }
-        return Reflect.apply(t, s, args);
-      } });
+        } };
+      }
 
       // What the page does to the DOM, seen by one observer that was created before any page code ran.
       var domObserver = new NativeMutationObserver(function cwpDom(list) {
-        if (!active) return;
         for (var i = 0; i < list.length; i++) {
           var m = list[i];
+          if (m.type === "childList" && m.target === document.head) {
+            if (active) {
+              tl("head changes", 1);
+              Array.prototype.forEach.call(m.addedNodes, function (n) { countPath(headAdded, headNodeName(n)); });
+              Array.prototype.forEach.call(m.removedNodes, function (n) { countPath(headRemoved, headNodeName(n)); });
+            }
+          }
+          if (!active) continue;
           count("DOM changes");
+          tl("DOM changes", 1);
           countPath(domTypes, m.type);
           if (m.type === "attributes") countPath(domAttrs, m.attributeName);
           var el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
@@ -556,10 +664,24 @@ enum PageScripts {
       });
       domObserver.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
-      // Resource loads and long tasks, from the browser's own timing records.
+      // Resource loads: every one the browser times, with its name, size and duration. Entries that finished
+      // before the window opened are left out, even if they are reported late.
       try {
         new PerformanceObserver(function cwpResources(list) {
-          list.getEntries().forEach(function (e) { countPath(resources, e.initiatorType || "other"); });
+          list.getEntries().forEach(function (e) {
+            var type = e.initiatorType || "other";
+            // Code and style loads count toward the page being idle; polling and fetches don't.
+            if (!/^(fetch|xmlhttprequest|beacon|eventsource)$/.test(type)) lastLoadAt = now();
+            if (!active || e.startTime < startedAt) return;
+            var name = fileOf(e.name, type === "script" || type === "link" || type === "css"), bytes = e.transferSize || 0;
+            countPath(resources, type);
+            countPath(resourceNames, type + " " + name);
+            resourceBytes += bytes;
+            if (!bytes) resourceCached += 1;
+            resourceList.push({ ms: e.duration, bytes: bytes, name: name, type: type });
+            if (resourceList.length > 300) resourceList = resourceList.sort(function (a, b) { return b.ms - a.ms; }).slice(0, 100);
+            tl("resource loads", 1);
+          });
         }).observe({ type: "resource", buffered: false });
       } catch (e) {}
       try {
@@ -572,26 +694,66 @@ enum PageScripts {
         longtaskSupported = true;
       } catch (e) {}
 
+      // A 100 ms timer on the main thread. Anything that keeps the page's thread busy (style, layout, painting,
+      // parsing, garbage collection, or the page's own code) makes it fire late, so this sees all of it.
+      // WebKit has no long-task records, so this stands in for them.
+      function cwpTick() {
+        var t = now(), gap = t - lastTick;
+        lastTick = t;
+        ticks += 1;
+        if (!active) return;
+        var late = gap - 100;
+        lates.push(Math.max(0, late));
+        if (late > 0) {
+          lateMs += late;
+          tl("main thread late ms", late);
+          if (late >= 50) stalls.push({ at: (t - startedAt) / 1000, ms: late });
+        }
+        if (ticks % 50 === 0) {  // every 5 seconds
+          samples.push(total(cwpRunning()));
+          nodeSamples.push(document.getElementsByTagName("*").length);
+          frameBurst();
+        }
+      }
+      // Ten frames in a row: how long the screen takes to draw each one. Idle frames take the display's
+      // refresh interval; longer gaps mean the frame was slow to draw.
+      function frameBurst() {
+        if (!nativeRaf) return;
+        var frames = 0, last = 0;
+        nativeRaf(function cwpFrames(time) {
+          if (last) frameGaps.push(time - last);
+          last = time;
+          frames += 1;
+          if (frames < 10 && active) nativeRaf(cwpFrames);
+        });
+      }
+
       window.__claudeWebProbe = {
+        // Milliseconds since the last resource load.
+        quietFor: function cwpQuiet() { return now() - lastLoadAt; },
         begin: function cwpBegin() {
-          counts = {}; requestPaths = {}; eventTypes = {}; busy = {};
-          resources = {}; domTypes = {}; domAttrs = {}; domTargets = {}; samples = [];
+          counts = {}; requestPaths = {}; eventTypes = {}; busy = {}; messages = [];
+          resources = {}; resourceNames = {}; resourceList = []; resourceBytes = 0; resourceCached = 0;
+          domTypes = {}; domAttrs = {}; domTargets = {}; samples = []; nodeSamples = [];
           longTasks = 0; longTaskMs = 0;
           headAdded = {}; headRemoved = {}; headSites = {};
+          lateMs = 0; stalls = []; frameGaps = []; lates = []; timeline = {};
+          startPage = pageState();
+          startQuiet = now() - lastLoadAt;
+          startSnapshot = snapshot();
           startRunning = cwpRunning();
           startedAt = now();
           active = true;
-          // Running animations every 5 seconds, so short-lived ones still show up.
-          sampler = nativeSetInterval(function cwpSample() {
-            if (active) samples.push(total(cwpRunning()));
-          }, 5000);
+          lastTick = startedAt; ticks = 0;
+          lagTimer = nativeSetInterval(cwpTick, 100);
           return "started";
         },
         end: function cwpEnd() {
           active = false;
-          if (sampler !== null) nativeClearInterval(sampler);
+          if (lagTimer !== null) nativeClearInterval(lagTimer);
           var secs = Math.max(1, (now() - startedAt) / 1000);
           var endRunning = cwpRunning();
+          var endSnapshot = snapshot();
           var jsMs = Object.keys(busy).reduce(function (sum, k) { return sum + busy[k].ms; }, 0);
           var reduced = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)").matches : "unknown";
           var topBusy = Object.keys(busy).sort(function (a, b) { return busy[b].ms - busy[a].ms; }).slice(0, 8)
@@ -609,28 +771,68 @@ enum PageScripts {
           var focused = document.activeElement;
           var caret = !!focused && (focused.isContentEditable || /^(INPUT|TEXTAREA)$/.test(focused.tagName));
           var smil = document.querySelectorAll("animate, animateTransform, animateMotion, set").length;
+          // The timer's own lateness in this engine, the median tick, so the rest is the page's doing.
+          var sortedLates = lates.slice().sort(function (a, b) { return a - b; });
+          var floor = sortedLates.length ? sortedLates[Math.floor(sortedLates.length / 2)] : 0;
+          var above = lates.reduce(function (sum, l) { return sum + Math.max(0, l - floor); }, 0);
+          var stallList = stalls.slice().sort(function (a, b) { return b.ms - a.ms; }).slice(0, 5)
+            .map(function (s) { return s.ms.toFixed(0) + " ms at " + s.at.toFixed(1) + " s"; });
+          var gaps = frameGaps.slice().sort(function (a, b) { return a - b; });
+          var frameLine = gaps.length
+            ? gaps.length + " gaps, median " + gaps[Math.floor(gaps.length / 2)].toFixed(1) + " ms, slowest "
+              + gaps[gaps.length - 1].toFixed(1) + " ms, " + gaps.filter(function (g) { return g > 34; }).length + " over 34 ms"
+            : "none";
+          var slowest = resourceList.slice().sort(function (a, b) { return b.ms - a.ms; }).slice(0, 5)
+            .map(function (r) { return r.name + " (" + r.type + ") " + r.ms.toFixed(0) + " ms, " + (r.bytes / 1024).toFixed(1) + " KB"; });
+          var seconds = Object.keys(timeline).map(Number).sort(function (a, b) { return a - b; });
+          var timelineLines = seconds.map(function (s) {
+            var row = timeline[s];
+            return "  " + s + " s: " + Object.keys(row).sort().map(function (k) {
+              return k + " " + (k.slice(-2) === "ms" ? row[k].toFixed(1) : Math.round(row[k]));
+            }).join(", ");
+          });
           var lines = [
-            "Result for " + location.host + location.pathname.replace(/[A-Za-z0-9_-]{16,}/g, "{id}"),
+            "Result for " + location.host + redact(location.pathname, false),
             "Measured " + secs.toFixed(0) + " s. Visible: " + document.visibilityState + ". Reduced motion: " + reduced + ".",
+            "Page at the start: " + startPage + " The window opened " + (startedAt / 1000).toFixed(1)
+              + " s after navigation start, " + (startQuiet / 1000).toFixed(1) + " s after the last resource load.",
+            "Page structure at the start: " + startSnapshot + ".",
+            "Page structure at the end: " + endSnapshot + ".",
             "Time spent in page callbacks: " + jsMs.toFixed(0) + " ms, " + (jsMs / (secs * 10)).toFixed(2)
               + "% of the window. Long tasks (50 ms+): "
               + (longtaskSupported ? longTasks + ", " + longTaskMs.toFixed(0) + " ms" : "not available in this browser") + ".",
+            "Main thread, measured by a 100 ms timer: " + lateMs.toFixed(0) + " ms late in total, " + (lateMs / (secs * 10)).toFixed(2)
+              + "% of the window. The median tick was " + floor.toFixed(1) + " ms late; " + above.toFixed(0)
+              + " ms of the lateness is above that median. Stalls of 50 ms or more: " + stalls.length
+              + (stallList.length ? "; longest " + stallList.join(", ") : "") + ".",
+            "Frames drawn in bursts of ten every 5 s: " + frameLine + ".",
             "Top callbacks by time:",
             topBusy.length ? topBusy.join("\n") : "  none",
             "Running animations: " + total(startRunning) + " at the start, " + total(endRunning) + " at the end, samples "
               + (samples.length ? samples.join(", ") : "none") + ". Top: " + topMap(endRunning, 6),
             "Animated elements that getAnimations() can't see: SVG animate elements " + smil + ". Images: "
-              + topMap(images, 6) + ". Frames: " + topMap(frames, 4) + ".",
+              + topMap(images, 6) + ". Iframes: " + topMap(frames, 4) + ".",
+            "Element count every 5 s: " + (nodeSamples.length ? nodeSamples.join(", ") : "none") + ".",
             "Focused element: " + (focused ? label(focused) : "none") + (caret ? " (text caret possible)" : "") + ".",
             "Service worker controlling this page: " + (controller ? controller.scriptURL.replace(/[?#].*$/, "") : "none") + ".",
-            "Requests by path: " + topMap(requestPaths, 6) + ". Resource loads by type: " + topMap(resources, 8),
-            "Events reaching the window: " + topMap(eventTypes, 10),
+            "Requests by path: " + topMap(requestPaths, 6) + ".",
+            "Resource loads: " + total(resources) + " (" + topMap(resources, 8) + "), " + (resourceBytes / 1024).toFixed(0)
+              + " KB over the network, " + resourceCached + " with no bytes (from cache or failed).",
+            "Resource names: " + Object.keys(resourceNames).length + " distinct, " + repeatedIn(resourceNames) + " repeated; top: "
+              + topMap(resourceNames, 12) + ".",
+            "Slowest resource loads: " + (slowest.length ? slowest.join("; ") : "none") + ".",
+            "Events reaching the window: " + topMap(eventTypes, 20),
+            "Errors and console output (first 8): " + (messages.length ? "\n  " + messages.map(function (m) { return redact(m, false); }).join("\n  ") : "none"),
             "DOM changes by type: " + topMap(domTypes, 4) + ". Attributes: " + topMap(domAttrs, 6)
               + ". Elements: " + topMap(domTargets, 6),
-            "Head changes: added " + topMap(headAdded, 8) + ". Removed " + topMap(headRemoved, 8) + ".",
-            "Where head changes came from (last 3 frames outside the probe):",
+            "Head changes, every node (from the page's own records): added " + topMap(headAdded, 12) + " ("
+              + Object.keys(headAdded).length + " distinct, " + repeatedIn(headAdded) + " repeated). Removed "
+              + topMap(headRemoved, 12) + " (" + Object.keys(headRemoved).length + " distinct, " + repeatedIn(headRemoved) + " repeated).",
+            "Head calls (method, and the frames that made the call):",
             (Object.keys(headSites).length ? Object.keys(headSites).sort(function (a, b) { return headSites[b] - headSites[a]; })
               .slice(0, 6).map(function (k) { return "  " + k + " ×" + headSites[k]; }).join("\n") : "  none"),
+            "Per second, seconds with activity only:",
+            (timelineLines.length ? timelineLines.join("\n") : "  none"),
             "Media playing: " + media.length + ".",
             "Counts:"
           ].concat(countLines.length ? countLines : ["  none"]);
