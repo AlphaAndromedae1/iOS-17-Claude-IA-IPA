@@ -195,7 +195,7 @@
     if (media) style.setAttribute("media", media);
     var nonce = link.nonce || pageNonce();
     if (nonce) style.setAttribute("nonce", nonce);
-    style.textContent = css;
+    nodeText.set.call(style, css);  // already rewritten; the page's text setter would rewrite it again
     style.__claudeWebLink = link;
     if (link.parentNode) {
       link.parentNode.insertBefore(style, link.nextSibling);
@@ -254,12 +254,14 @@
   // A copy stays while its link is in the page, and a moment after it leaves, so a link the page puts back, or
   // replaces with one at the same address, is never unstyled. Then the copy goes; otherwise its rules keep applying.
   var RETIRE_DELAY = 1000;
+  var RETIRE_LIMIT = 180;  // checks; after three minutes the copy goes even if a download still hasn't finished
   function retire(link, copy) {
     var address = link.__claudeWebHref;
+    var checks = 0;
     function check() {
       if (link.isConnected && link.__claudeWebCopy === copy) return;
       // Still downloading its new copy, or a replacement at the same address is: keep this one until then.
-      if (loadingFor(link, address)) return setTimeout(check, RETIRE_DELAY);
+      if (loadingFor(link, address) && checks++ < RETIRE_LIMIT) return setTimeout(check, RETIRE_DELAY);
       if (link.__claudeWebCopy === copy) link.__claudeWebCopy = null;
       if (copy.nodeType) copy.remove();
       else document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function (sheet) { return sheet !== copy; });
@@ -412,26 +414,152 @@
     HAS.lastIndex = 0;
   }
 
+  var nodeText = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+
   // A <style> a script is about to add: rewrite its text first, so WebKit never parses the original.
   function prepareStyle(node) {
     if (!node || node.nodeName !== "STYLE" || node.isConnected) return;
     var css = node.textContent || "";
     if (!css || !needsRewrite(css)) return;
     var result = rewrite(css);
-    node.textContent = result.css;
+    nodeText.set.call(node, result.css);
     noteRuntime("styles", result);
   }
 
-  function wrapInsertion(name) {
-    var original = window.Node && Node.prototype[name];
-    if (typeof original !== "function") return;
-    Node.prototype[name] = function (node) {
+  // What an insertion puts in: <style> elements inside it (not connected yet, so rewritten before WebKit
+  // parses them), and text added to a <style> that is already in the page.
+  function prepareNode(parent, node) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      if (parent && parent.nodeName === "STYLE" && needsRewrite(node.data)) {
+        var text = rewrite(node.data);
+        node.data = text.css;
+        noteRuntime("styles", text);
+      }
+    } else if (node.nodeType === 1) {
       prepareStyle(node);
-      return original.apply(this, arguments);
+      if (node.nodeName !== "STYLE" && node.firstElementChild) {  // most inserted elements have no children
+        var styles = node.getElementsByTagName("style");
+        for (var i = 0; i < styles.length; i++) prepareStyle(styles[i]);
+      }
+    } else if (node.nodeType === 11) {
+      var inside = node.querySelectorAll("style");
+      for (var j = 0; j < inside.length; j++) prepareStyle(inside[j]);
+    }
+  }
+
+  // Wraps a method that inserts nodes (or text, for a <style>). `count` is how many leading arguments are
+  // inserted: 1 for appendChild(node, ...), Infinity for append(...nodes). If the rewrite fails, the page's own
+  // call still goes through unchanged.
+  function wrapInsertion(prototype, name, count) {
+    if (!prototype || typeof prototype[name] !== "function") return;
+    var original = prototype[name];
+    // before(), after() and replaceWith() insert next to the element, so its parent is the one that receives them.
+    var beside = name === "before" || name === "after" || name === "replaceWith";
+    prototype[name] = function () {
+      var args = null;  // copied only when a string has to be rewritten
+      try {
+        var limit = Math.min(arguments.length, count);
+        var target = beside ? this.parentNode : this;
+        for (var i = 0; i < limit; i++) {
+          var arg = arguments[i];
+          if (typeof arg === "string") {
+            if (target && target.nodeName === "STYLE" && needsRewrite(arg)) {
+              args = args || Array.prototype.slice.call(arguments);
+              var rewritten = rewrite(arg);
+              args[i] = rewritten.css;
+              noteRuntime("styles", rewritten);
+            }
+          } else {
+            prepareNode(target, arg);
+          }
+        }
+      } catch (error) {
+        args = null;
+      }
+      return original.apply(this, args || arguments);
     };
   }
-  wrapInsertion("appendChild");
-  wrapInsertion("insertBefore");
+
+  // HTML text with <style> elements in it: the contents are rewritten before the HTML is parsed.
+  var STYLE_TAG = /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi;
+  function rewriteStyleTags(html) {
+    if (!/<style/i.test(html)) return html;
+    return html.replace(STYLE_TAG, function (match, open, css, close) {
+      if (!needsRewrite(css)) return match;
+      var result = rewrite(css);
+      noteRuntime("styles", result);
+      return open + result.css + close;
+    });
+  }
+
+  wrapInsertion(Node.prototype, "appendChild", 1);
+  wrapInsertion(Node.prototype, "insertBefore", 1);
+  wrapInsertion(Node.prototype, "replaceChild", 1);
+  wrapInsertion(Element.prototype, "append", Infinity);
+  wrapInsertion(Element.prototype, "prepend", Infinity);
+  wrapInsertion(Element.prototype, "before", Infinity);
+  wrapInsertion(Element.prototype, "after", Infinity);
+  wrapInsertion(Element.prototype, "replaceWith", Infinity);
+  wrapInsertion(Element.prototype, "replaceChildren", Infinity);
+
+  var innerHTML = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  if (innerHTML && innerHTML.set) {
+    Object.defineProperty(Element.prototype, "innerHTML", {
+      configurable: true, enumerable: innerHTML.enumerable, get: innerHTML.get,
+      set: function (html) {
+        // Anything but a string (a TrustedHTML from a Trusted Types policy, say) goes through untouched: turning it
+        // into a string would make the page's own policy refuse it.
+        if (html !== null && typeof html !== "string") { innerHTML.set.call(this, html); return; }
+        var text = html === null ? "" : html;
+        var out = text;
+        try {
+          if (this.nodeName === "STYLE") {  // the whole text is CSS: rewrite all of it
+            if (needsRewrite(text)) {
+              var result = rewrite(text);
+              noteRuntime("styles", result);
+              out = result.css;
+            }
+          } else {
+            out = rewriteStyleTags(text);
+          }
+        } catch (error) {
+          out = text;  // the page's own value goes through as it was
+        }
+        innerHTML.set.call(this, out);
+      },
+    });
+  }
+  var insertAdjacent = Element.prototype.insertAdjacentHTML;
+  if (typeof insertAdjacent === "function") {
+    Element.prototype.insertAdjacentHTML = function (position, html) {
+      var out = html;
+      try {
+        if (typeof html === "string") out = rewriteStyleTags(html);
+      } catch (error) {
+        out = html;
+      }
+      return insertAdjacent.call(this, position, out);
+    };
+  }
+  if (window.HTMLStyleElement && nodeText && nodeText.set) {
+    Object.defineProperty(HTMLStyleElement.prototype, "textContent", {
+      configurable: true, enumerable: nodeText.enumerable, get: nodeText.get,
+      set: function (text) {
+        try {
+          var value = text === null ? "" : String(text);
+          if (needsRewrite(value)) {
+            var result = rewrite(value);
+            noteRuntime("styles", result);
+            value = result.css;
+          }
+          nodeText.set.call(this, value);
+        } catch (error) {
+          nodeText.set.call(this, text === null ? "" : String(text));  // the page's own text, as it was
+        }
+      },
+    });
+  }
 
   // insertRule throws if the rule doesn't parse, which a renamed :has() makes happen. Put an inert
   // rule in its place instead, so the page's code carries on and its rule numbering stays right.
@@ -515,6 +643,7 @@
   };
   var observer = new MutationObserver(function (records) {
     var composer = false;
+    var styles = new Set();  // <style> elements whose text changed in this batch: each is checked once
     for (var i = 0; i < records.length; i++) {
       var record = records[i];
       if (record.type === "attributes") {
@@ -523,7 +652,7 @@
         // The editor may set the same value on every keystroke; only a real change matters.
         else if (record.oldValue !== record.target.getAttribute(record.attributeName)) composer = true;
       } else if (record.target.nodeName === "STYLE") {
-        fixStyleElement(record.target);  // text added to or replaced in a <style>
+        styles.add(record.target);  // text added to or replaced in a <style>
       } else {
         for (var j = 0; j < record.addedNodes.length; j++) {
           scan(record.addedNodes[j]);
@@ -537,6 +666,7 @@
         }
       }
     }
+    styles.forEach(function (style) { fixStyleElement(style); });
     if (composer) mirrorComposer();
   });
   observer.observe(document, observing);

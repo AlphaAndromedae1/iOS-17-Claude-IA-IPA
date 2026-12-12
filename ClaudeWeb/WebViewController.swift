@@ -217,10 +217,11 @@ final class WebViewController: UIViewController {
         }
     }
 
-    /// After a switch in Settings > Blocking changes: reinstall scripts and rules, then reload.
-    private func applyBlockingSettings() {
+    /// After a switch in Settings > Blocking changes: reinstall scripts and rules, then reload. Only the tracker
+    /// list depends on a tracker setting, so the other switches reuse the compiled rules.
+    private func applyBlockingSettings(trackersChanged: Bool) {
         guard !addOnsDisabled else { return }  // everything comes back when the app is reopened
-        forgetContentRules()
+        if trackersChanged { forgetContentRules() }
         if let controller = webView?.configuration.userContentController { installUserScripts(on: controller) }
         installContentRules { [weak self] in
             self?.reloadPage()
@@ -639,7 +640,7 @@ final class WebViewController: UIViewController {
                 set: { [weak self] on in
                     self?.blockList.isEnabled = on
                     DebugLog.shared.info("Settings", "Tracker blocking turned \(on ? "on" : "off")")
-                    self?.applyBlockingSettings()
+                    self?.applyBlockingSettings(trackersChanged: true)
                 }
             ),
             styleFix: .init(
@@ -647,7 +648,7 @@ final class WebViewController: UIViewController {
                 set: { [weak self] on in
                     AppSettings.styleFixEnabled = on
                     DebugLog.shared.info("Settings", "iOS 17 style fix turned \(on ? "on" : "off")")
-                    self?.applyBlockingSettings()
+                    self?.applyBlockingSettings(trackersChanged: false)
                 }
             ),
             pageScripts: .init(
@@ -655,7 +656,7 @@ final class WebViewController: UIViewController {
                 set: { [weak self] on in
                     AppSettings.pageScriptsEnabled = on
                     DebugLog.shared.info("Settings", "Page scripts turned \(on ? "on" : "off")")
-                    self?.applyBlockingSettings()
+                    self?.applyBlockingSettings(trackersChanged: false)
                 }
             ),
             loadTestPage: { [weak self] in self?.loadTestPage() },
@@ -705,7 +706,7 @@ final class WebViewController: UIViewController {
             AppInfo.version,
             DeviceInfo.summary,
             "Add-ons (iOS 17 style fix, page scripts, tracker blocking): "
-                + (addOnsDisabled ? "off for this session" : "on"),
+                + (addOnsDisabled ? "off until the app is reopened" : "on"),
             "Style sheets loaded through the iOS 17 fix: \(styleSheetFetcher.loadedSheets), fixed: "
                 + (styleSheetFetcher.fixedSheets.isEmpty ? "none" : styleSheetFetcher.fixedSheets.joined(separator: ", ")),
             "iOS 17 style fix: \(AppSettings.styleFixEnabled ? "on" : "off")"

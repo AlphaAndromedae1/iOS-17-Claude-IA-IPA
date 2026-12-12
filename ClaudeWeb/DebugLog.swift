@@ -124,9 +124,19 @@ final class DebugLog: NSObject {
 
     // MARK: - Saving
 
+    /// At most one save a second, however many entries arrive. (Restarting the delay on every entry would
+    /// never save while entries kept coming.)
+    private var saveScheduled = false
+
     private func scheduleSave() {
-        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(save), object: nil)
-        perform(#selector(save), with: nil, afterDelay: 1)
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        perform(#selector(saveScheduledEntries), with: nil, afterDelay: 1)
+    }
+
+    @objc private func saveScheduledEntries() {
+        saveScheduled = false
+        save()
     }
 
     @objc func save() {

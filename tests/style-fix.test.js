@@ -321,3 +321,51 @@ test("the message box placeholder hides once there's text, with :has() still off
   assert.strictEqual(left, 0, "no marks left once the composer has gone");
   await page.close();
 });
+
+// Every way a <style> can enter the page must have its CSS rewritten before WebKit parses it.
+const INSERT_CSS = ".a{color:rgb(from red r g b)} .b:has(.c){color:red}";
+const INSERTION_CASES = [
+  ["append(style)", `const s=document.createElement('style'); s.textContent=CSS; document.body.append(s); return s;`],
+  ["innerHTML", `const d=document.createElement('div'); d.innerHTML='<style>'+CSS+'</style>'; document.body.append(d); return d.querySelector('style');`],
+  ["insertAdjacentHTML", `const d=document.createElement('div'); document.body.append(d); d.insertAdjacentHTML('beforeend','<style>'+CSS+'</style>'); return d.querySelector('style');`],
+  ["textContent on connected style", `const s=document.createElement('style'); document.body.append(s); s.textContent=CSS; return s;`],
+  ["text appended to connected style", `const s=document.createElement('style'); document.body.append(s); s.appendChild(document.createTextNode(CSS)); return s;`],
+  ["replaceChildren(style)", `const s=document.createElement('style'); s.textContent=CSS; document.body.replaceChildren(s); return s;`],
+  ["appendChild(fragment with style)", `const f=document.createDocumentFragment(); const s=document.createElement('style'); s.textContent=CSS; f.append(s); document.body.appendChild(f); return s;`],
+  ["appendChild(div holding style)", `const d=document.createElement('div'); const s=document.createElement('style'); s.textContent=CSS; d.appendChild(s); document.body.appendChild(d); return s;`],
+  ["innerHTML set on a connected style", `const s=document.createElement('style'); document.body.append(s); s.innerHTML=CSS; return s;`],
+  ["style filled while detached, then its div appended", `const d=document.createElement('div'); const s=document.createElement('style'); d.appendChild(s); s.textContent=CSS; document.body.appendChild(d); return s;`],
+  ["text appended while detached, then its div appended", `const d=document.createElement('div'); const s=document.createElement('style'); d.appendChild(s); s.appendChild(document.createTextNode(CSS)); document.body.appendChild(d); return s;`],
+  ["style added by insertAdjacentElement, then its div appended", `const d=document.createElement('div'); const s=document.createElement('style'); s.textContent=CSS; d.insertAdjacentElement('beforeend', s); document.body.appendChild(d); return s;`],
+];
+
+test("every insertion path rewrites a <style> before WebKit parses it", async () => {
+  const page = await openPage(browser, { html: "<!doctype html><body></body>" });
+  for (const [label, body] of INSERTION_CASES) {
+    const text = await page.evaluate(
+      ([source, css]) => (new Function("CSS", source))(css).textContent,
+      [body, INSERT_CSS]
+    );
+    assert.ok(text.includes("-claude-web-unsupported-rgb(from"), `${label}: relative colour not rewritten`);
+    assert.ok(!/(^|[^-\w])rgb\(from/.test(text), `${label}: relative colour left as written`);
+    assert.ok(text.includes(":-claude-web-unsupported-has("), `${label}: :has() not rewritten`);
+    assert.ok(!text.includes(":has("), `${label}: :has() left as written`);
+  }
+  await page.close();
+});
+
+// A page that requires Trusted Types must still accept its own TrustedHTML: turning it into a string would be
+// refused by the page's policy and break the page.
+test("a page that requires Trusted Types still accepts its own TrustedHTML", async () => {
+  const page = await openPage(browser, {
+    html: `<!doctype html><head><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'; trusted-types ct"></head><body></body>`,
+  });
+  const text = await page.evaluate(() => {
+    const policy = trustedTypes.createPolicy("ct", { createHTML: (s) => s });
+    const div = document.createElement("div");
+    div.innerHTML = policy.createHTML("<p>hi</p>");
+    return div.textContent;
+  });
+  assert.strictEqual(text, "hi");
+  await page.close();
+});

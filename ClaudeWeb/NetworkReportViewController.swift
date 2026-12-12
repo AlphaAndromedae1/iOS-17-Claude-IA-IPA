@@ -42,7 +42,21 @@ final class NetworkReportViewController: UITableViewController {
             navigationItem.rightBarButtonItem = copy
         }
         listedHosts = Set(TrackerLists.defaultHosts).union(blockList.addedHosts).sorted()
-        log.onChange = { [weak self] in self?.tableView.reloadData() }
+        log.onChange = { [weak self] in self?.scheduleReload() }
+    }
+
+    /// Blocked requests can arrive many times a second on a busy page, so the table reloads at most twice a second.
+    private var reloadPending = false
+
+    private func scheduleReload() {
+        guard !reloadPending else { return }
+        reloadPending = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard let self else { return }
+            self.reloadPending = false
+            self.tableView.reloadData()
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
