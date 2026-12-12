@@ -244,6 +244,7 @@ enum PageScripts {
       var undo = [];
       var childTime = 0;
       var sampler = null;
+      var headAdded = {}, headRemoved = {}, headSites = {};
 
       function now() { return performance.now(); }
       function bump(map, key, n) { map[key] = (map[key] || 0) + (n || 1); }
@@ -281,6 +282,18 @@ enum PageScripts {
           return m ? m[1] + ":" + m[2] : line.slice(0, 80);
         }
         return "unknown";
+      }
+      // The first few frames outside the probe, so a head insertion can be traced back past the framework.
+      function cwpStack(depth) {
+        var lines = String(new Error().stack || "").split("\n"), out = [];
+        for (var i = 0; i < lines.length && out.length < depth; i++) {
+          var line = lines[i].trim();
+          if (!line || /^Error/.test(line) || line.indexOf("cwp") !== -1 || line.indexOf("<anonymous>") !== -1 ||
+              line.indexOf("[native code]") !== -1) continue;
+          var m = line.match(/([^\/\s(@]+):(\d+):\d+/);
+          out.push(m ? m[1] + ":" + m[2] : line.slice(0, 80));
+        }
+        return out.length ? out.join(" < ") : "unknown";
       }
       // Time a callback spent in its own code: a callback that calls another timed callback doesn't
       // count that call's time too.
@@ -498,6 +511,37 @@ enum PageScripts {
         return Reflect.apply(t, s, args);
       } });
 
+      // Stylesheets and style elements added to or removed from <head>: which file, and where it came from.
+      function headFile(node) {
+        if (node.tagName === "LINK") {
+          var href = String(node.getAttribute("href") || "").split("?")[0];
+          return "link " + (node.rel || "") + " " + (href.split("/").pop() || href || "(no href)");
+        }
+        return "style element";
+      }
+      function isHeadSheet(node) {
+        return !!node && node.nodeType === 1 && (node.tagName === "LINK" || node.tagName === "STYLE");
+      }
+      ["appendChild", "insertBefore"].forEach(function (method) {
+        cwpPatch(Node.prototype, method, { apply: function cwpHeadInsert(t, s, args) {
+          if (active && s && s.tagName === "HEAD" && isHeadSheet(args[0])) {
+            countPath(headAdded, headFile(args[0]));
+            countPath(headSites, cwpStack(3));
+          }
+          return Reflect.apply(t, s, args);
+        } });
+      });
+      cwpPatch(Node.prototype, "removeChild", { apply: function cwpHeadRemove(t, s, args) {
+        if (active && s && s.tagName === "HEAD" && isHeadSheet(args[0])) countPath(headRemoved, headFile(args[0]));
+        return Reflect.apply(t, s, args);
+      } });
+      cwpPatch(Element.prototype, "remove", { apply: function cwpHeadRemoveSelf(t, s, args) {
+        if (active && s && s.parentNode && s.parentNode.tagName === "HEAD" && isHeadSheet(s)) {
+          countPath(headRemoved, headFile(s));
+        }
+        return Reflect.apply(t, s, args);
+      } });
+
       // What the page does to the DOM, seen by one observer that was created before any page code ran.
       var domObserver = new NativeMutationObserver(function cwpDom(list) {
         if (!active) return;
@@ -533,6 +577,7 @@ enum PageScripts {
           counts = {}; requestPaths = {}; eventTypes = {}; busy = {};
           resources = {}; domTypes = {}; domAttrs = {}; domTargets = {}; samples = [];
           longTasks = 0; longTaskMs = 0;
+          headAdded = {}; headRemoved = {}; headSites = {};
           startRunning = cwpRunning();
           startedAt = now();
           active = true;
@@ -582,6 +627,10 @@ enum PageScripts {
             "Events reaching the window: " + topMap(eventTypes, 10),
             "DOM changes by type: " + topMap(domTypes, 4) + ". Attributes: " + topMap(domAttrs, 6)
               + ". Elements: " + topMap(domTargets, 6),
+            "Head changes: added " + topMap(headAdded, 8) + ". Removed " + topMap(headRemoved, 8) + ".",
+            "Where head changes came from (last 3 frames outside the probe):",
+            (Object.keys(headSites).length ? Object.keys(headSites).sort(function (a, b) { return headSites[b] - headSites[a]; })
+              .slice(0, 6).map(function (k) { return "  " + k + " ×" + headSites[k]; }).join("\n") : "  none"),
             "Media playing: " + media.length + ".",
             "Counts:"
           ].concat(countLines.length ? countLines : ["  none"]);
