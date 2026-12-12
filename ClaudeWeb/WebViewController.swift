@@ -246,11 +246,8 @@ final class WebViewController: UIViewController {
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
-        #if DEBUG
-        // Lets Safari's Web Inspector on a Mac attach to the page. Debug builds from Xcode only;
-        // the release IPA can't be inspected.
+        // Lets Safari's Web Inspector on a paired Mac attach to the page (iOS 16.4 and later, release builds too).
         webView.isInspectable = true
-        #endif
         return webView
     }
 
