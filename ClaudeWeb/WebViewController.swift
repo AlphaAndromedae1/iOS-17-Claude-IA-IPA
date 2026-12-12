@@ -22,6 +22,8 @@ final class WebViewController: UIViewController {
     /// is in the background. The page is reloaded quietly, unless it keeps happening.
     private static let crashWindow: TimeInterval = 120
     private static let crashLimit = 3
+    /// How long the app stays in the background before its page is dropped. A quick switch back keeps the page.
+    private static let dropDelay: TimeInterval = 20
 
     private var webView: WKWebView!  // nil while the app is in the background: the page is made again on return
     private let progressBar = UIProgressView(progressViewStyle: .bar)
@@ -51,6 +53,9 @@ final class WebViewController: UIViewController {
     private var compiledRules: (styleFix: WKContentRuleList?, tracker: WKContentRuleList?)?
     private var rulesGeneration = 0
     private var pageBeforeDrop: URL?
+    /// Keeps the app running for a moment after it goes to the background, so the drop can happen before iOS suspends it.
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var pendingDrop: DispatchWorkItem?
     /// The web content process of the page that was dropped, checked on return to see whether it exited.
     private var processBeforeDrop: pid_t?
     /// Counts each time the app goes to the background, so every memory entry in the log has its own message.
@@ -119,6 +124,8 @@ final class WebViewController: UIViewController {
                            name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
         center.addObserver(self, selector: #selector(deviceUnlocked),
                            name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+        center.addObserver(self, selector: #selector(thermalStateChanged),
+                           name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 
         DebugLog.shared.info("App", "Opened \(AppInfo.version)", details: DeviceInfo.summary)
 
@@ -378,7 +385,58 @@ final class WebViewController: UIViewController {
         rememberCurrentPage()
         DebugLog.shared.save()
         emptyMemoryCaches()
-        dropPage()
+        scheduleDrop()
+    }
+
+    /// Drops the page once the app has stayed in the background for `dropDelay`. iOS gives about 30 seconds of
+    /// background time, so the drop happens inside it; if the app is suspended first, the page stays loaded.
+    private func scheduleDrop() {
+        cancelDrop()  // an earlier task still open would otherwise be lost
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DelayedPageDrop") { [weak self] in
+            self?.finishDrop()  // iOS is about to suspend the app: drop now
+        }
+        // iOS refused the background task: it would suspend the app now, so drop now rather than wait.
+        if backgroundTask == .invalid {
+            finishDrop()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in Task { @MainActor in self?.finishDrop() } }
+        pendingDrop = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.dropDelay, execute: work)
+    }
+
+    private func finishDrop() {
+        pendingDrop?.cancel()
+        pendingDrop = nil
+        if inBackground, webView != nil {
+            let away = backgroundedAt.map { Int(Date().timeIntervalSince($0)) } ?? Int(Self.dropDelay)
+            dropPage()
+            if webView == nil {
+                DebugLog.shared.info("Memory", "Dropped the page after \(away) seconds in the background, cycle \(memoryCycle)")
+                DebugLog.shared.save()  // saved now, in case iOS closes the suspended app before it's next saved
+            }
+        }
+        endBackgroundTask()
+    }
+
+    /// Called when the app comes back: a drop that hasn't happened yet is cancelled, so the page stays.
+    private func cancelDrop() {
+        pendingDrop?.cancel()
+        pendingDrop = nil
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    @objc private func thermalStateChanged() {
+        let name = MemoryReport.thermalName
+        Task { @MainActor [weak self] in
+            DebugLog.shared.info("Device", "Thermal state \(name), cycle \(self?.memoryCycle ?? 0)")
+        }
     }
 
     /// The device locks and unlocks separately from the app: an unlock can bring the app back without a tap.
@@ -417,6 +475,7 @@ final class WebViewController: UIViewController {
 
     @objc private func appWillEnterForeground() {
         inBackground = false
+        cancelDrop()
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
         DebugLog.shared.info("Memory", "Back in the app, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))

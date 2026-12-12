@@ -8,7 +8,7 @@ import WebKit
 enum MemoryReport {
     /// What a summary looks like in the log: the app's footprint and the page's process.
     static func summary(of webView: WKWebView?) -> String {
-        var lines = ["App footprint: " + appFootprint()]
+        var lines = ["App footprint: " + appFootprint(), "Thermal state: " + thermalName]
         guard let webView else {
             lines.append("Web content process: no page open")
             return lines.joined(separator: "\n")
@@ -22,6 +22,17 @@ enum MemoryReport {
             lines.append("Web content process \(pid)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// The device's thermal state as iOS reports it, from nominal to critical.
+    nonisolated static var thermalName: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
+        }
     }
 
     /// The app's memory footprint, the figure iOS counts against it.
