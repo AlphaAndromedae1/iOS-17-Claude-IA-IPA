@@ -285,10 +285,6 @@ page adds itself is covered, and the message box placeholder still hides. Run th
 node --test tests/style-fix.test.js
 ```
 
-Once a day, the **Check claude.ai** workflow runs the fix on the style sheets claude.ai serves that day
-(`tests/live-check.js`). A failed run, which GitHub also emails about, means claude.ai changed something
-the fix depends on, usually before it shows up in the app.
-
 ## Troubleshooting
 
 If you see **"Claude keeps stopping"**, the screen shows why iOS stopped the page (a crash or the
