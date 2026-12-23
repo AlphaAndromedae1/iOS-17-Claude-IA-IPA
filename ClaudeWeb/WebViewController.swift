@@ -14,6 +14,7 @@ final class WebViewController: UIViewController {
 
     private static let homeURL = URL(string: "https://claude.ai/")!
     private static let newChatURL = URL(string: "https://claude.ai/new")!
+    private static let claudeCodeURL = URL(string: "https://claude.ai/code")!
     private static let lastPageKey = "LastPageURL"
     private static let downloadsFolder = FileManager.default.temporaryDirectory
         .appendingPathComponent("Downloads", isDirectory: true)
@@ -24,6 +25,8 @@ final class WebViewController: UIViewController {
     private static let crashLimit = 3
     /// How long the app stays in the background before its page is dropped. A quick switch back keeps the page.
     private static let dropDelay: TimeInterval = 20
+    /// How long another tab can show before Claude's page, much the biggest, is dropped.
+    private static let hiddenDropDelay: TimeInterval = 120
 
     private var webView: WKWebView!  // nil while the app is in the background: the page is made again on return
     private let progressBar = UIProgressView(progressViewStyle: .bar)
@@ -60,6 +63,7 @@ final class WebViewController: UIViewController {
     /// Keeps the app running for a moment after it goes to the background, so the drop can happen before iOS suspends it.
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var pendingDrop: DispatchWorkItem?
+    private var pendingHiddenDrop: DispatchWorkItem?
     /// The web content process of the page that was dropped, checked on return to see whether it exited.
     private var processBeforeDrop: pid_t?
     /// Counts each time the app goes to the background, so every memory entry in the log has its own message.
@@ -76,6 +80,7 @@ final class WebViewController: UIViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        pendingHiddenDrop?.cancel()
         // Dropped or stopped while another tab was showing: this tab is open again, so bring the page back.
         guard !inBackground else { return }
         if droppedPage {
@@ -84,6 +89,21 @@ final class WebViewController: UIViewController {
             reloadWhenActive = false
             reloadPage()
         }
+    }
+
+    /// Another tab was opened. (A full-screen sheet over this one gets here too; `dropPage` leaves the page then.)
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        pendingHiddenDrop?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.isOnScreen else { return }
+                self.dropPage()
+                if self.droppedPage { DebugLog.shared.info("Memory", "Dropped the page while another tab was showing") }
+            }
+        }
+        pendingHiddenDrop = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hiddenDropDelay, execute: work)
     }
 
     override func viewDidLoad() {
@@ -300,7 +320,7 @@ final class WebViewController: UIViewController {
     private func dropPage() {
         // Only claude.ai's own pages: a sign-in in progress (a one-time link, an email code) must not be rebuilt.
         guard let page = webView, let url = page.url, url.scheme == "https", url.host?.lowercased() == "claude.ai",
-              ["/", "/new"].contains(url.path) || ["/chat/", "/project/", "/code/"].contains(where: url.path.hasPrefix),
+              ["/", "/new", "/code"].contains(url.path) || ["/chat/", "/project/", "/code/"].contains(where: url.path.hasPrefix),
               presentedViewController == nil else { return }
         pageBeforeDrop = url
         processBeforeDrop = MemoryReport.webContentProcess(of: page)
@@ -324,6 +344,24 @@ final class WebViewController: UIViewController {
         webView = makeWebView()
         placeWebView()
         installContentRules { [weak self] in self?.load(self?.pageBeforeDrop ?? Self.homeURL) }
+    }
+
+    /// Closes the page and opens it again, where a reload would keep the process it runs in and that process's memory.
+    private func freeUpMemory() {
+        dropPage()
+        guard droppedPage else {
+            reloadPage()  // not a page that can be rebuilt, such as a sign-in
+            return
+        }
+        emptyMemoryCaches()
+        spinner.startAnimating()
+        DebugLog.shared.info("Memory", "Free Up Memory: closed the page")
+        // A moment for WebKit to end the old process before a new page is made.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            // If the tab or the app was left meanwhile, coming back rebuilds the page.
+            guard let self, self.droppedPage, self.isOnScreen, !self.inBackground else { return }
+            self.rebuildPage()
+        }
     }
 
     // MARK: - Loading
@@ -619,8 +657,14 @@ final class WebViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: "Reload", style: .default) { [weak self] _ in
             self?.reloadPage()
         })
+        sheet.addAction(UIAlertAction(title: "Free Up Memory", style: .default) { [weak self] _ in
+            self?.freeUpMemory()
+        })
         sheet.addAction(UIAlertAction(title: "New Chat", style: .default) { [weak self] _ in
             self?.load(WebViewController.newChatURL)
+        })
+        sheet.addAction(UIAlertAction(title: "Claude Code", style: .default) { [weak self] _ in
+            self?.load(WebViewController.claudeCodeURL)
         })
         sheet.addAction(UIAlertAction(title: "Open Copied Link", style: .default) { [weak self] _ in
             self?.openCopiedLink()

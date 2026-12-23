@@ -63,19 +63,68 @@ final class GroqChatViewController: UIViewController {
     /// Not a real site (.invalid never is): it only gives the page an address to keep its chat under.
     private static let pageURL = URL(string: "https://groq-chat.invalid/")!
 
-    private var webView: WKWebView!
+    private var webView: WKWebView?  // nil until the tab is opened, and after it's been let go
+    private var unloader: PageUnloader?
+
+    private var isOnScreen: Bool { viewIfLoaded?.window != nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .appBackground
+        unloader = PageUnloader(isAnswering: { [weak self] in await self?.isAnswering() ?? false }) { [weak self] in
+            self?.releasePage()
+        }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(deviceDidShake), name: .deviceDidShake, object: nil)
+        center.addObserver(self, selector: #selector(appDidBecomeActive),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(memoryWarning),
+                           name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        unloader?.tabShown()
+        makePageIfNeeded()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        unloader?.tabHidden()
+    }
+
+    private func isAnswering() async -> Bool {
+        let result = try? await webView?.callAsyncJavaScript("return request !== null", arguments: [:], in: nil, contentWorld: .page)
+        return (result as? NSNumber)?.boolValue ?? false
+    }
+
+    @objc private func appDidBecomeActive() {
+        if isOnScreen { makePageIfNeeded() }
+    }
+
+    @objc private func memoryWarning() {
+        if !isOnScreen { releasePage() }
+    }
+
+    /// Frees the page's memory. The chat is in its storage, so it's there again when the page is made again.
+    private func releasePage() {
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
+        webView?.stopLoading()
+        webView?.removeFromSuperview()
+        webView = nil
+    }
+
+    private func makePageIfNeeded() {
+        guard webView == nil else { return }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = LocalAI.dataStore
         configuration.dataDetectorTypes = []
+        configuration.preferences.inactiveSchedulingPolicy = .none  // keep receiving an answer behind another tab
         configuration.userContentController.addScriptMessageHandler(
             KeyProvider(), contentWorld: .page, name: "groqKey"
         )
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isOpaque = false
@@ -91,9 +140,7 @@ final class GroqChatViewController: UIViewController {
             webView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ])
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(deviceDidShake), name: .deviceDidShake, object: nil
-        )
+        self.webView = webView
         loadPage()
     }
 
@@ -103,11 +150,11 @@ final class GroqChatViewController: UIViewController {
             DebugLog.shared.error("Groq", "groq-chat.html is missing from the app")
             return
         }
-        webView.loadHTMLString(html, baseURL: Self.pageURL)
+        webView?.loadHTMLString(html, baseURL: Self.pageURL)
     }
 
     @objc private func deviceDidShake() {
-        guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+        guard isOnScreen, presentedViewController == nil else { return }
         GroqKey.edit(from: self)
     }
 
@@ -152,8 +199,9 @@ extension GroqChatViewController: WKNavigationDelegate, WKUIDelegate {
 
     /// The chat is saved in the page's storage, so it comes back with the page.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        DebugLog.shared.warning("Groq", "The Groq page stopped and was loaded again")
-        loadPage()
+        DebugLog.shared.warning("Groq", "The Groq page stopped")
+        releasePage()
+        if isOnScreen, UIApplication.shared.applicationState != .background { makePageIfNeeded() }
     }
 
     func webView(

@@ -79,7 +79,7 @@ Blocking the download avoids that race.)
 - Clears its cache automatically when it gets big or a week old, without signing you out.
 - Blocks known tracking, analytics and advertising services, and includes a Privacy Report (see below).
 - Optional tabs for AI chats running on your own PC, and for Groq as a backup (see below).
-- **Shake the phone** to open the menu: Reload, New Chat, Open Copied Link, Open in Safari, and
+- **Shake the phone** to open the menu: Reload, Free Up Memory, New Chat, Claude Code, Open Copied Link, Open in Safari, and
   **Settings & Debug Log**.
 
 ## Chats on your own PC (iOS 17)
@@ -93,8 +93,9 @@ to Claude, as the tabs **Glimmer** (port 8088) and **Quick Chat** (port 8086). T
 2. In the app, shake the phone, open **Settings & Debug Log → PC Address**, and enter the PC's Tailscale name.
 
 Without an address there are no PC tabs. The PC's pages have storage of their own, so they can't see your Claude
-sign-in, and clearing Claude's cache doesn't delete their chats. When memory runs low, tabs that aren't showing
-are let go and load again when you open them.
+sign-in, and clearing Claude's cache doesn't delete their chats. To save memory, every tab
+lets its page go after 20 seconds in the background, and behind another tab: Claude's after 2 minutes, the
+others after 10, once they've finished answering. They load again when you open them.
 
 ### Groq, for when the PC is off
 

@@ -9,6 +9,8 @@ final class ErrorView: UIView {
     private let titleLabel = UILabel()
     private let messageLabel = UILabel()
     private let optionsButton = UIButton(type: .system)
+    private let alternativeButton = UIButton(type: .system)
+    private var onAlternative: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -35,7 +37,13 @@ final class ErrorView: UIView {
         optionsButton.setTitleColor(.secondaryLabel, for: .normal)
         optionsButton.addAction(UIAction { [weak self] _ in self?.onOptions?() }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [titleLabel, messageLabel, reloadButton, optionsButton])
+        alternativeButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
+        alternativeButton.isHidden = true
+        alternativeButton.addAction(UIAction { [weak self] _ in self?.onAlternative?() }, for: .touchUpInside)
+
+        let stack = UIStackView(
+            arrangedSubviews: [titleLabel, messageLabel, reloadButton, alternativeButton, optionsButton]
+        )
         stack.axis = .vertical
         stack.alignment = .center
         stack.spacing = 12
@@ -56,6 +64,13 @@ final class ErrorView: UIView {
 
     func setOptionsTitle(_ title: String) {
         optionsButton.setTitle(title, for: .normal)
+    }
+
+    /// Another way forward, under Reload. Without an action the button is hidden.
+    func setAlternative(_ title: String, action: (() -> Void)?) {
+        alternativeButton.setTitle(title, for: .normal)
+        alternativeButton.isHidden = action == nil
+        onAlternative = action
     }
 
     func show(title: String, message: String) {
