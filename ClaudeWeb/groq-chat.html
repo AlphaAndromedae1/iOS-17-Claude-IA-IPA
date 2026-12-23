@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Answers are shown as formatted text, so this page may run only its own script and talk only to Groq. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-groq-chat'; connect-src https://api.groq.com; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Groq</title>
+<style>
+  :root { color-scheme: light dark; --bg: #faf9f5; --text: #1f1e1d; --soft: #6b6a65; --box: #ebe9e1; --line: #d6d4cb; --accent: #c6613f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1a1a19; --text: #f0eee6; --soft: #a3a198; --box: #2b2a28; --line: #3d3c39; --accent: #d97757; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+  body { display: flex; flex-direction: column; font: 17px/1.5 -apple-system, system-ui, sans-serif; }
+  header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  select, button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--box); color: var(--text); font: inherit; font-size: 16px; }
+  select { flex: 1; min-width: 0; }
+  main { flex: 1; overflow-y: auto; padding: 16px; -webkit-overflow-scrolling: touch; }
+  .user { margin: 0 0 16px auto; padding: 10px 14px; width: fit-content; max-width: 85%; border-radius: 16px; background: var(--box); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .assistant { margin: 0 0 24px; overflow-wrap: anywhere; }
+  .assistant p, .assistant ul, .assistant ol, .assistant pre { margin: 0 0 12px; }
+  .assistant h3 { margin: 16px 0 8px; font-size: 18px; }
+  .assistant a { color: var(--accent); }
+  code { font: 14px/1.45 ui-monospace, Menlo, monospace; background: var(--box); border-radius: 5px; padding: 1px 4px; }
+  pre { overflow-x: auto; padding: 12px; border-radius: 10px; background: var(--box); }
+  pre code { padding: 0; background: none; }
+  .note { color: var(--soft); font-size: 15px; }
+  .error { margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px; font-size: 15px; }
+  .error button { display: block; margin-top: 10px; }
+  form { display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px; border-top: 1px solid var(--line); }
+  textarea { flex: 1; min-height: 44px; max-height: 160px; resize: none; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg); color: var(--text); font: inherit; }
+  #send { background: var(--accent); color: #fff; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <select id="model" aria-label="Model">
+    <option value="openai/gpt-oss-120b">GPT-OSS 120B</option>
+    <option value="openai/gpt-oss-20b">GPT-OSS 20B (faster)</option>
+    <option value="qwen/qwen3.8-27b">Qwen 3.8 27B</option>
+  </select>
+  <button id="new" type="button">New chat</button>
+</header>
+<main id="chat"></main>
+<form id="form">
+  <textarea id="input" rows="1" placeholder="Message Groq" aria-label="Message"></textarea>
+  <button id="send">Send</button>
+</form>
+<script nonce="groq-chat">
+"use strict";
+const $ = id => document.getElementById(id);
+const chat = $("chat"), input = $("input"), model = $("model"), send = $("send");
+
+// Groq's free plan allows about 8,000 tokens a minute, answers included. So only the latest messages are sent
+// (about 4,000 tokens of them) and answers stop at 4,000.
+const HISTORY_CHARS = 12000, MAX_ANSWER_TOKENS = 4000;
+
+let messages = [], request = null;
+try { messages = JSON.parse(localStorage.getItem("messages")) || []; } catch {}
+if ([...model.options].some(o => o.value === localStorage.getItem("model"))) model.value = localStorage.getItem("model");
+
+const save = () => { try { localStorage.setItem("messages", JSON.stringify(messages)); } catch {} };
+
+/** The latest messages that fit, always with the newest one, and starting with one of yours. */
+function recent(all) {
+  let start = all.length - 1, size = all[start].content.length;
+  while (start > 0 && size + all[start - 1].content.length <= HISTORY_CHARS) size += all[--start].content.length;
+  while (all[start].role !== "user") start++;
+  return all.slice(start).map(({ role, content }) => ({ role, content }));
+}
+
+const escapeHTML = s => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+function inline(text) {
+  // Code is set aside first, so nothing inside it is formatted.
+  const codes = [];
+  return escapeHTML(text.replace(/\u0000/g, "")
+    .replace(/`([^`\n]+)`/g, (_, code) => `\u0000${codes.push(code) - 1}\u0000`))
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>')
+    .replace(/\*\*([^\n]+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${escapeHTML(codes[i])}</code>`);
+}
+
+/** The formatting models use most: headings, lists, bold, links and code. Everything else shows as plain text. */
+function format(text) {
+  let html = "", list = "", para = [];
+  const closePara = () => { if (para.length) html += `<p>${para.map(inline).join("<br>")}</p>`; para = []; };
+  const closeList = () => { if (list) html += `</${list}>`; list = ""; };
+  // Splitting on fences leaves code at the odd places, including a block still being written.
+  text.split(/^[ \t]*```/m).forEach((part, i) => {
+    if (i % 2) {
+      closePara(); closeList();
+      html += `<pre><code>${escapeHTML(part.replace(/^[^\n]*\n?/, "").replace(/\n$/, ""))}</code></pre>`;
+      return;
+    }
+    for (const line of part.split("\n")) {
+      const heading = line.match(/^#{1,6}\s+(.*)/), item = line.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)/);
+      if (heading) { closePara(); closeList(); html += `<h3>${inline(heading[1])}</h3>`; }
+      else if (item) {
+        closePara();
+        const kind = item[1] ? "ol" : "ul";
+        if (list !== kind) { closeList(); html += kind === "ol" ? `<ol start="${item[1]}">` : "<ul>"; list = kind; }
+        html += `<li>${inline(item[2])}</li>`;
+      }
+      else if (!line.trim()) closePara();
+      else { closeList(); para.push(line); }
+    }
+  });
+  closePara(); closeList();
+  return html;
+}
+
+function bubble(message) {
+  const el = document.createElement("div");
+  el.className = message.role;
+  if (message.role === "user") el.textContent = message.content; else el.innerHTML = format(message.content);
+  chat.append(el);
+  return el;
+}
+
+function note(text) {
+  const el = document.createElement("p");
+  el.className = "note";
+  el.textContent = text;
+  chat.append(el);
+}
+
+function showError(text) {
+  const el = document.createElement("div"), again = document.createElement("button");
+  el.className = "error";
+  el.textContent = text;
+  again.textContent = "Try again";
+  again.onclick = () => { if (!request) answer(); };
+  el.append(again);
+  chat.append(el);
+  toEnd();
+}
+
+const toEnd = () => { chat.scrollTop = chat.scrollHeight; };
+
+function render() {
+  chat.replaceChildren();
+  if (!messages.length) note("A backup for when your PC is off. Messages go to Groq, not to your PC. It can't search the web.");
+  messages.forEach(bubble);
+  if (messages.at(-1)?.role === "user") showError("This message wasn't answered.");
+  toEnd();
+}
+
+function describe(status, detail) {
+  if (status === 401) return "Groq didn't accept the API key. Shake the phone to change it.";
+  if (status === 413) return "That's too long for Groq's free plan. Send a shorter message or start a new chat.";
+  if (status === 429) return "Groq's free limit is reached for now. " + detail;
+  return `Groq answered with error ${status}. ${detail}`;
+}
+
+/** Answers the last message. The answer so far is kept if it's stopped or the connection drops. */
+async function answer() {
+  const current = request = new AbortController();
+  send.textContent = "Stop";
+  chat.querySelectorAll(".error, .note").forEach(el => el.remove());
+  const reply = { role: "assistant", content: "" }, el = bubble(reply);
+  el.textContent = "…";
+  toEnd();
+  let problem = "", finished = "", key = "";
+  try {
+    key = await window.webkit.messageHandlers.groqKey.postMessage("");
+    const body = {
+      model: model.value,
+      messages: [{
+        role: "system",
+        content: `Today is ${new Date().toDateString()}. You are a helpful assistant in a phone app. You can't search the `
+          + "web, so say when something may have changed or you aren't sure. Don't use tables or LaTeX.",
+      }, ...recent(messages)],
+      max_completion_tokens: MAX_ANSWER_TOKENS,
+      include_reasoning: false,
+      stream: true,
+    };
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + key, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: current.signal,
+    });
+    if (!response.ok) {
+      const detail = await response.json().then(b => b.error?.message, () => "") || "";
+      problem = describe(response.status, detail);
+    } else {
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data:") || line.includes("[DONE]")) continue;
+          const event = JSON.parse(line.slice(5));
+          if (event.error) throw new Error(event.error.message);
+          reply.content += event.choices?.[0]?.delta?.content || "";
+          finished = event.choices?.[0]?.finish_reason || finished;
+        }
+        if (reply.content) {
+          const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+          el.innerHTML = format(reply.content);
+          if (atEnd) toEnd();
+        }
+      }
+      if (!finished) problem = "The connection ended before the answer was finished.";
+      else if (!reply.content) problem = "Groq sent an empty answer.";
+    }
+  } catch (error) {
+    if (!key) problem = "The app couldn't read your Groq key. Shake the phone to enter it again.";
+    else if (!current.signal.aborted) problem = `Couldn't get an answer from Groq. Check your internet connection. (${error.message})`;
+  }
+  if (request !== current) return;  // a new chat was started meanwhile
+  request = null;
+  send.textContent = "Send";
+  if (reply.content) { messages.push(reply); save(); } else el.remove();
+  if (problem && reply.content) note(problem);
+  else if (problem) showError(problem);
+  else if (!reply.content) showError("Stopped.");
+  else if (finished === "length") note("The answer reached the length limit. Ask it to continue.");
+}
+
+function grow() {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight + 2, 160) + "px";
+}
+
+$("form").onsubmit = event => {
+  event.preventDefault();
+  if (request) { request.abort(); return; }
+  const text = input.value.trim();
+  if (!text) return;
+  if (messages.at(-1)?.role === "user") messages.pop();  // an unanswered message is replaced by this one
+  messages.push({ role: "user", content: text });
+  save();
+  input.value = "";
+  grow();
+  render();
+  answer();
+};
+
+$("new").onclick = () => {
+  if (messages.length && !confirm("Start a new chat? This one will be deleted.")) return;
+  const running = request;
+  request = null;
+  running?.abort();
+  send.textContent = "Send";
+  messages = [];
+  save();
+  render();
+};
+
+model.onchange = () => { try { localStorage.setItem("model", model.value); } catch {} };
+input.oninput = grow;
+
+// iOS slides the page up behind the keyboard instead of shrinking it; fit the page to what's visible.
+visualViewport.onresize = () => {
+  document.body.style.height = visualViewport.height + "px";
+  scrollTo(0, 0);
+};
+
+render();
+</script>
+</body>
+</html>

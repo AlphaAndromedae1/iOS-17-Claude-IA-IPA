@@ -56,6 +56,11 @@ if [ ! -f "$APP/style-fix.js" ]; then
     exit 1
 fi
 
+if [ ! -f "$APP/groq-chat.html" ]; then
+    echo "groq-chat.html is missing from the app: the Groq tab would be empty" >&2
+    exit 1
+fi
+
 echo ">> Packaging IPA"
 mkdir -p "$BUILD/ipa/Payload"
 cp -R "$APP" "$BUILD/ipa/Payload/"

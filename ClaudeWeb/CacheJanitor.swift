@@ -141,6 +141,8 @@ enum CacheJanitor {
         ) else { return 0 }
         var total: Int64 = 0
         for case let file as URL in files {
+            // The PC chats' own store (see `LocalAI`). Cleaning never touches it, so it mustn't count towards the limit.
+            if file.path.contains("/WebsiteDataStore/") { continue }
             guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
             total += Int64(values.totalFileAllocatedSize ?? 0)
         }

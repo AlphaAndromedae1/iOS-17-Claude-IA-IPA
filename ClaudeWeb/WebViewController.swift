@@ -69,7 +69,22 @@ final class WebViewController: UIViewController {
 
     override var preferredStatusBarStyle: UIStatusBarStyle { statusBarStyle }
 
+    /// False while another tab is showing.
+    private var isOnScreen: Bool { viewIfLoaded?.window != nil }
+
     // MARK: - Setup
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Dropped or stopped while another tab was showing: this tab is open again, so bring the page back.
+        guard !inBackground else { return }
+        if droppedPage {
+            rebuildPage()
+        } else if reloadWhenActive {
+            reloadWhenActive = false
+            reloadPage()
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -300,6 +315,17 @@ final class WebViewController: UIViewController {
         webView = nil
     }
 
+    /// Makes the page again after `dropPage`, at the address it had.
+    private func rebuildPage() {
+        droppedPage = false
+        reloadWhenActive = false  // a stop reported for the dropped page isn't this one's
+        reportMemoryAfterLoad = true
+        spinner.startAnimating()  // the page is blank until it loads
+        webView = makeWebView()
+        placeWebView()
+        installContentRules { [weak self] in self?.load(self?.pageBeforeDrop ?? Self.homeURL) }
+    }
+
     // MARK: - Loading
 
     private func load(_ url: URL) {
@@ -468,6 +494,7 @@ final class WebViewController: UIViewController {
     }
 
     @objc private func memoryWarning() {
+        if !isOnScreen { dropPage() }  // another tab is showing: the page comes back when this one is opened
         // iOS often sends several in a row; one clear-out every half minute is plenty.
         let now = Date()
         if let last = lastMemoryRelief, now.timeIntervalSince(last) < 30 {
@@ -499,16 +526,12 @@ final class WebViewController: UIViewController {
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
             guard let self else { return }
+            // Another tab is showing: the page is brought back when this one is opened (see `viewWillAppear`).
+            if self.droppedPage || self.reloadWhenActive, !self.isOnScreen { return }
             // Not if the app has gone back to the background during the clean: the page waits for the next return.
             if self.droppedPage, !self.inBackground {
-                self.droppedPage = false
-                self.reloadWhenActive = false  // a stop reported for the dropped page isn't this one's
-                self.reportMemoryAfterLoad = true
-                self.spinner.startAnimating()  // the page is blank until it loads
                 DebugLog.shared.info("App", "Rebuilt the page after \(Int(away / 60)) minutes in the background")
-                self.webView = self.makeWebView()
-                self.placeWebView()
-                self.installContentRules { [weak self] in self?.load(self?.pageBeforeDrop ?? Self.homeURL) }
+                self.rebuildPage()
             } else if self.reloadWhenActive {
                 self.reloadWhenActive = false
                 self.reportMemoryAfterLoad = true
@@ -585,7 +608,7 @@ final class WebViewController: UIViewController {
 
     @objc private func deviceDidShake() {
         // Only from the main screen; a sheet or alert on top has its own controls.
-        guard presentedViewController == nil else { return }
+        guard isOnScreen, presentedViewController == nil else { return }
         showMenu()
     }
 
@@ -1055,8 +1078,8 @@ extension WebViewController {
             stopLog.removeFirst(stopLog.count - 30)
         }
 
-        // Stopped while in the background: bring the page back when the app is next opened.
-        if UIApplication.shared.applicationState == .background {
+        // Stopped in the background or behind another tab: bring the page back when it's next opened.
+        if UIApplication.shared.applicationState == .background || !isOnScreen {
             reloadWhenActive = true
             return
         }

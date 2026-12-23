@@ -8,6 +8,7 @@ final class ErrorView: UIView {
 
     private let titleLabel = UILabel()
     private let messageLabel = UILabel()
+    private let optionsButton = UIButton(type: .system)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -30,8 +31,7 @@ final class ErrorView: UIView {
         reloadButton.titleLabel?.font = .preferredFont(forTextStyle: .headline)
         reloadButton.addAction(UIAction { [weak self] _ in self?.onReload?() }, for: .touchUpInside)
 
-        let optionsButton = UIButton(type: .system)
-        optionsButton.setTitle("Settings & Debug Log", for: .normal)
+        setOptionsTitle("Settings & Debug Log")
         optionsButton.setTitleColor(.secondaryLabel, for: .normal)
         optionsButton.addAction(UIAction { [weak self] _ in self?.onOptions?() }, for: .touchUpInside)
 
@@ -52,6 +52,10 @@ final class ErrorView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not supported")
+    }
+
+    func setOptionsTitle(_ title: String) {
+        optionsButton.setTitle(title, for: .normal)
     }
 
     func show(title: String, message: String) {

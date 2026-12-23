@@ -78,8 +78,31 @@ Blocking the download avoids that race.)
 - Swipe from the edge to go back and forward.
 - Clears its cache automatically when it gets big or a week old, without signing you out.
 - Blocks known tracking, analytics and advertising services, and includes a Privacy Report (see below).
+- Optional tabs for AI chats running on your own PC, and for Groq as a backup (see below).
 - **Shake the phone** to open the menu: Reload, New Chat, Open Copied Link, Open in Safari, and
   **Settings & Debug Log**.
+
+## Chats on your own PC (iOS 17)
+
+The app can show the chat pages of [llama.cpp](https://github.com/ggml-org/llama.cpp) servers on your PC next
+to Claude, as the tabs **Glimmer** (port 8088) and **Quick Chat** (port 8086). The names and ports are in
+`ClaudeWeb/LocalAI.swift`.
+
+1. Install [Tailscale](https://tailscale.com) on the PC and the phone, and share the two ports privately with
+   Tailscale Serve, over HTTPS on the same port numbers. Don't use Funnel, which makes them public.
+2. In the app, shake the phone, open **Settings & Debug Log → PC Address**, and enter the PC's Tailscale name.
+
+Without an address there are no PC tabs. The PC's pages have storage of their own, so they can't see your Claude
+sign-in, and clearing Claude's cache doesn't delete their chats. When memory runs low, tabs that aren't showing
+are let go and load again when you open them.
+
+### Groq, for when the PC is off
+
+A **Groq** tab chats with open models hosted by [Groq](https://groq.com). Create a free API key at
+[console.groq.com](https://console.groq.com), then enter it under **Settings & Debug Log → Groq API Key**. The key
+stays on the phone and is only sent to Groq. Your messages go to Groq too, under its terms and limits. The page
+(`ClaudeWeb/groq-chat.html`) sends only the latest messages, to stay inside the free plan's limit per minute. It
+keeps one chat at a time and can't search the web.
 
 ## Fixing Safari too (jailbroken phones)
 
@@ -136,7 +159,7 @@ the app.
 ## Privacy
 
 The app has no analytics, ads or third-party code of its own, and the only addresses built into it
-are claude.ai's. What it keeps stays on the phone: login cookies and site data, the address of
+are claude.ai's and, for the optional Groq tab, Groq's. What it keeps stays on the phone: login cookies and site data, the address of
 your last chat, and downloads until you've saved them.
 
 ### Tracker blocking
@@ -252,6 +275,9 @@ The IPA is written to `build/ClaudeWeb.ipa`. To work in Xcode instead, run `xcod
 | File | What it does |
 |---|---|
 | `ClaudeWeb/WebViewController.swift` | Main screen: web view setup, crash recovery, downloads, shake menu |
+| `ClaudeWeb/LocalAI.swift` | The PC address, the tab bar |
+| `ClaudeWeb/LocalChatViewController.swift` | A chat page from the PC |
+| `ClaudeWeb/GroqChat.swift`, `groq-chat.html` | The Groq key, tab and chat page |
 | `ClaudeWeb/PopupViewController.swift` | Windows the page opens itself (sign-in pop-ups) |
 | `ClaudeWeb/LinkRouter.swift` | Which URLs stay in the app, open in Safari, or open another app |
 | `ClaudeWeb/PageScripts.swift` | Scripts added to the page: style fix host, status-bar colour, server list, error reporter |

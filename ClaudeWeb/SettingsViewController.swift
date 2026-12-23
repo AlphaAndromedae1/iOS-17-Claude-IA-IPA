@@ -29,6 +29,7 @@ final class SettingsViewController: UITableViewController {
         case toggle(title: String, toggle: Toggle)
         case debugLog, copyDiagnostics, loadTestPage, measurePage, reloadWithoutAddOns
         case privacyReport
+        case pcAddress, groqKey
         case clearCache, signOutAndReset
     }
 
@@ -39,7 +40,10 @@ final class SettingsViewController: UITableViewController {
     }
 
     private let actions: Actions
-    private lazy var sections: [Section] = [
+    private lazy var sections: [Section] = makeSections()
+
+    private func makeSections() -> [Section] {
+        var sections: [Section] = [
         Section(title: "Claude Web", footer: nil, rows: [
             .info(title: "Version", value: { AppInfo.version.replacingOccurrences(of: "Version ", with: "") }),
             .info(title: "Device", value: { "\(DeviceInfo.model), \(DeviceInfo.memory)" }),
@@ -91,7 +95,27 @@ final class SettingsViewController: UITableViewController {
                 .signOutAndReset,
             ]
         ),
-    ]
+        ]
+        // The PC's pages and the Groq page need storage of their own, which WebKit offers from iOS 17.
+        if #available(iOS 17.0, *) {
+            sections.insert(Section(
+                title: "My PC",
+                footer: "Adds tabs for the chats running on your PC. They're reached over Tailscale, so it must be "
+                    + "connected on this phone. The address stays on this phone. These chats are kept apart from "
+                    + "Claude's data, so Clear Cache and Sign Out and Reset don't delete them.",
+                rows: [.pcAddress]
+            ), at: 1)
+            sections.insert(Section(
+                title: "Groq",
+                footer: "Adds a tab for chatting with models hosted by Groq, a backup for when your PC is off. Unlike your "
+                    + "PC's chats, these messages leave your devices and go to Groq. You need a free key from "
+                    + "console.groq.com. It's kept on this phone and only sent to Groq. Sign Out and Reset doesn't "
+                    + "remove it or the chat; to remove the key, save it empty.",
+                rows: [.groqKey]
+            ), at: 2)
+        }
+        return sections
+    }
 
     init(actions: Actions) {
         self.actions = actions
@@ -192,6 +216,14 @@ final class SettingsViewController: UITableViewController {
         case .privacyReport:
             content.text = "Privacy Report & Block List"
             cell.accessoryType = .disclosureIndicator
+        case .pcAddress:
+            content.text = "PC Address"
+            content.secondaryText = LocalAI.host ?? "Not set"
+            cell.accessoryType = .disclosureIndicator
+        case .groqKey:
+            content.text = "Groq API Key"
+            content.secondaryText = GroqKey.isSet ? "Set" : "Not set"
+            cell.accessoryType = .disclosureIndicator
         case .clearCache:
             content.text = "Clear Cache"
             content.textProperties.color = .accent
@@ -227,6 +259,10 @@ final class SettingsViewController: UITableViewController {
             closeThen(actions.reloadWithoutAddOns)
         case .privacyReport:
             navigationController?.pushViewController(actions.makePrivacyReport(), animated: true)
+        case .pcAddress:
+            LocalAI.editAddress(from: self) { [weak self] in self?.tableView.reloadData() }
+        case .groqKey:
+            GroqKey.edit(from: self) { [weak self] in self?.tableView.reloadData() }
         case .clearCache:
             closeThen(actions.clearCache)
         case .signOutAndReset:

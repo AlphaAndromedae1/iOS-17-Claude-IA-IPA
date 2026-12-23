@@ -14,7 +14,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         let window = ShakeWindow(windowScene: windowScene)
         window.tintColor = .accent
         window.backgroundColor = .appBackground
-        window.rootViewController = WebViewController()
+        window.rootViewController = MainTabController()
         window.makeKeyAndVisible()
         self.window = window
     }
