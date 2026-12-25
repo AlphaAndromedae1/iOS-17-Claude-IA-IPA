@@ -120,7 +120,7 @@ Shake the phone and choose **Settings & Debug Log**, or tap the button on the er
   closing the app. Page addresses are logged without their query strings. Nothing from your
   conversations is recorded.
 - **Copy Diagnostics:** a short summary, plus the latest problems from the log, to paste into a chat.
-- **Load a Test Page** / **Reload Without Add-ons:** see Troubleshooting below.
+- **Reload Without Add-ons:** see Troubleshooting below.
 - **Storage:** how much space the app's data takes, and when the cache was last cleared. With
   *Clear Cache Automatically* on (the default), the cache is cleared when the app's data passes
   150 MB or hasn't been cleared for a week. That's checked when the app opens (before claude.ai
@@ -291,14 +291,10 @@ If you see **"Claude keeps stopping"**, the screen shows why iOS stopped the pag
 memory limit) along with your device and iOS version. Open **Settings & Debug Log**, check the Debug
 Log for the details, then try:
 
-1. **Load a Test Page** shows a tiny page the app makes itself, with no network.
-   - If it stays up, WebKit works and the problem is specific to claude.ai.
-   - If it stops too, WebKit is failing in this app for any page. That usually comes from something
-     installed on the phone, such as a jailbreak tweak that loads into apps or web content.
-2. **Reload Without Add-ons** loads claude.ai without anything the app adds, including the iOS 17
+1. **Reload Without Add-ons** loads claude.ai without anything the app adds, including the iOS 17
    style fix, until the app is next opened. If Claude then works, one of the app's additions was the
    cause. If it then crashes, the style fix was doing its job.
-3. **Copy Diagnostics** copies your device, iOS version, each time the page stopped (with the
+2. **Copy Diagnostics** copies your device, iOS version, each time the page stopped (with the
    reason) and the latest problems from the debug log. There's no chat content in it.
 
 Also worth checking: does claude.ai open in **Safari** on the same phone? If Safari fails too, the

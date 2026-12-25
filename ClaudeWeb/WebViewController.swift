@@ -39,10 +39,6 @@ final class WebViewController: UIViewController {
     private var crashDates: [Date] = []
     fileprivate var stopLog: [(date: Date, reason: String)] = []
     private var pagesFinished = 0
-    /// Set by Settings > Measure the Page for the one reload it measures; cleared once that page has loaded.
-    private var probeArmed = false
-    /// True while the built-in test page is showing, so Measure the Page measures that page instead of claude.ai.
-    private var showingTestPage = false
     /// Set by Troubleshoot > Reload Without Add-ons, until the app is next opened.
     private var addOnsDisabled = false
     private var reloadWhenActive = false
@@ -197,10 +193,6 @@ final class WebViewController: UIViewController {
     /// Adds the page scripts that Settings > Blocking has switched on. Takes effect on the next page load.
     private func installUserScripts(on content: WKUserContentController) {
         content.removeAllUserScripts()
-        if probeArmed {
-            content.addUserScript(WKUserScript(source: PageScripts.pageProbe, injectionTime: .atDocumentStart,
-                                               forMainFrameOnly: true))
-        }
         guard !addOnsDisabled else { return }
         func add(_ source: String, _ time: WKUserScriptInjectionTime, mainFrameOnly: Bool = true) {
             content.addUserScript(WKUserScript(source: source, injectionTime: time, forMainFrameOnly: mainFrameOnly))
@@ -219,6 +211,7 @@ final class WebViewController: UIViewController {
             }
         }
         if AppSettings.pageScriptsEnabled {
+            add(PageScripts.polyfills, .atDocumentStart, mainFrameOnly: false)
             add(PageScripts.errorReporter, .atDocumentStart)
             add(PageScripts.networkObserver, .atDocumentStart)
             add(PageScripts.pageColors, .atDocumentEnd)
@@ -264,6 +257,7 @@ final class WebViewController: UIViewController {
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         // Lets Safari's Web Inspector on a paired Mac attach to the page (iOS 16.4 and later, release builds too).
         webView.isInspectable = true
+        webView.customUserAgent = AppSettings.reportNewerIOS && !addOnsDisabled ? UserAgent.newerSafari : nil
         return webView
     }
 
@@ -305,11 +299,10 @@ final class WebViewController: UIViewController {
     private func load(_ url: URL) {
         failedURL = nil
         errorView.isHidden = true
-        showingTestPage = false
         webView?.load(URLRequest(url: url))
     }
 
-    /// Reloads the current web page, or goes to claude.ai if there isn't one (after the test page, say).
+    /// Reloads the current web page, or goes to claude.ai if there isn't one.
     private func reloadPage(resettingStops: Bool = true) {
         if resettingStops {
             crashDates.removeAll()
@@ -512,7 +505,7 @@ final class WebViewController: UIViewController {
             } else if self.reloadWhenActive {
                 self.reloadWhenActive = false
                 self.reportMemoryAfterLoad = true
-                self.reloadPage()  // not the URL it had: after the Troubleshoot test page that's about:blank
+                self.reloadPage()
             } else if cleared {
                 self.reloadPage()
             }
@@ -668,109 +661,20 @@ final class WebViewController: UIViewController {
                     self?.applyBlockingSettings(trackersChanged: false)
                 }
             ),
-            loadTestPage: { [weak self] in self?.loadTestPage() },
-            measurePage: { [weak self] in self?.measurePage() },
+            newerIOS: .init(
+                isOn: { AppSettings.reportNewerIOS },
+                set: { [weak self] on in
+                    AppSettings.reportNewerIOS = on
+                    DebugLog.shared.info("Settings", "Report a newer iOS turned \(on ? "on" : "off")")
+                    self?.webView?.customUserAgent = on && self?.addOnsDisabled == false ? UserAgent.newerSafari : nil
+                    self?.reloadPage()
+                }
+            ),
             reloadWithoutAddOns: { [weak self] in self?.reloadWithoutAddOns() },
             clearCache: { [weak self] in self?.clearCache() },
             signOutAndReset: { [weak self] in self?.signOutAndReset() }
         )
         present(UINavigationController(rootViewController: SettingsViewController(actions: actions)), animated: true)
-    }
-
-    /// A tiny page made by the app itself, with no network. If even this stops, WebKit is failing in
-    /// this app no matter what page it shows; if it stays up, the problem is specific to claude.ai.
-    private func loadTestPage() {
-        failedURL = nil
-        crashDates.removeAll()
-        errorView.isHidden = true
-        spinner.startAnimating()
-        showingTestPage = true
-        webView?.loadHTMLString(Self.testPageHTML, baseURL: nil)
-    }
-
-    /// Settings > Measure the Page: reloads the page with the probe installed at document start, then
-    /// measures 30 seconds once the page has settled. The reload is the only change; the probe is gone
-    /// from later loads.
-    private func measurePage() {
-        guard let webView = webView else { return }
-        probeArmed = true
-        installUserScripts(on: webView.configuration.userContentController)
-        DebugLog.shared.info("Page activity", "Reloading the page to measure it. Stay in the app until the result is logged: about 45 seconds, longer if the page keeps loading.")
-        // The test page has no address to reload, so it is loaded again from its HTML.
-        if showingTestPage { loadTestPage() } else { reloadPage() }
-    }
-
-    /// Waits for the reloaded page to settle, measures 30 seconds with the probe, then logs what it counted.
-    private func runProbeMeasurement() {
-        let onTestPage = showingTestPage
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 10_000_000_000)
-            guard self?.webView != nil else {
-                DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
-                return
-            }
-            // Then wait until the page has stopped loading code and styles (no such loads for 5 seconds), for up to a
-            // minute more, so the window measures a page that is idle. Polling doesn't count, so a page that polls
-            // still settles.
-            let quietScript = "window.__claudeWebProbe ? window.__claudeWebProbe.quietFor() : 0"
-            var waited = 0
-            var quiet = (await self?.probeNumber(quietScript)) ?? 0
-            while quiet < 5000 && waited < 60 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                waited += 1
-                quiet = (await self?.probeNumber(quietScript)) ?? 0
-            }
-            let settle = quiet >= 5000
-                ? "The page settled after \(waited) s and had been quiet for \(Int(quiet / 1000)) s."
-                : "The page did not settle within \(waited) s (its last load was \(Int(quiet / 1000)) s ago); measuring anyway."
-            // The style fix, page scripts and tracker blocking are add-ons too, so they read as off once add-ons are off.
-            let addOnsOff = self?.addOnsDisabled ?? false
-            let addOns = addOnsOff ? "off until the app is reopened" : "on"
-            let styleFix = !addOnsOff && AppSettings.styleFixEnabled ? "on" : "off"
-            let pageScripts = !addOnsOff && AppSettings.pageScriptsEnabled ? "on" : "off"
-            let trackers = !addOnsOff && (self?.blockList.isEnabled ?? false) ? "on" : "off"
-            let power = ProcessInfo.processInfo.isLowPowerModeEnabled ? "on" : "off"
-            let thermal: String
-            switch ProcessInfo.processInfo.thermalState {
-            case .nominal: thermal = "nominal"
-            case .fair: thermal = "fair"
-            case .serious: thermal = "serious"
-            case .critical: thermal = "critical"
-            @unknown default: thermal = "unknown"
-            }
-            let appState = "App state: add-ons \(addOns), style fix \(styleFix), page scripts \(pageScripts), tracker blocking \(trackers). Low Power Mode \(power), thermal state \(thermal). \(settle)"
-            guard let web = self?.webView else {
-                DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
-                return
-            }
-            web.evaluateJavaScript("window.__claudeWebProbe && window.__claudeWebProbe.begin()") { _, _ in }
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
-            guard let page = self?.webView else {
-                DebugLog.shared.info("Page activity", "No result: the app went to the background during the measurement")
-                return
-            }
-            page.evaluateJavaScript(
-                "window.__claudeWebProbe ? window.__claudeWebProbe.end() : 'No result: the probe was not on this page'"
-            ) { result, _ in
-                // The first line names the page. Adding the time keeps two runs from merging in the debug log.
-                let lines = ((result as? String) ?? "No result").components(separatedBy: "\n")
-                let stamp = DebugLog.timestamp.string(from: Date())
-                // The probe names the page by its address, which the test page doesn't have.
-                let title = onTestPage ? "Result for the test page" : (lines.first ?? "Result")
-                DebugLog.shared.info("Page activity", title + " at " + stamp,
-                                     details: ([appState] + Array(lines.dropFirst())).joined(separator: "\n"))
-            }
-        }
-    }
-
-    /// Runs a probe call in the page and returns its number, or 0 when the page has no probe.
-    private func probeNumber(_ script: String) async -> Double {
-        guard let web = webView else { return 0 }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Double, Never>) in
-            web.evaluateJavaScript(script) { result, _ in
-                continuation.resume(returning: (result as? NSNumber)?.doubleValue ?? 0)
-            }
-        }
     }
 
     /// Takes out everything the app adds to the page (both scripts and the tracker block list) until
@@ -780,6 +684,7 @@ final class WebViewController: UIViewController {
         let controller = webView?.configuration.userContentController
         controller?.removeAllUserScripts()
         controller?.removeAllContentRuleLists()
+        webView?.customUserAgent = nil
         crashDates.removeAll()
         reloadPage()
         showAlert(
@@ -805,6 +710,7 @@ final class WebViewController: UIViewController {
                 + (addOnsDisabled ? "off until the app is reopened" : "on"),
             "Style sheets loaded through the iOS 17 fix: \(styleSheetFetcher.loadedSheets), fixed: "
                 + (styleSheetFetcher.fixedSheets.isEmpty ? "none" : styleSheetFetcher.fixedSheets.joined(separator: ", ")),
+            "Report a newer iOS: \(AppSettings.reportNewerIOS ? "on" : "off")",
             "iOS 17 style fix: \(!addOnsDisabled && AppSettings.styleFixEnabled ? "on" : "off")"
                 + ", page scripts: \(!addOnsDisabled && AppSettings.pageScriptsEnabled ? "on" : "off")",
             "Tracker blocking: \(blockList.isEnabled ? "on" : "off"), \(blockList.hosts.count) addresses",
@@ -821,27 +727,6 @@ final class WebViewController: UIViewController {
         lines += ["", "Latest problems from the debug log:", problems.isEmpty ? "  none" : problems]
         return lines.joined(separator: "\n")
     }
-
-    private static let testPageHTML = """
-    <!doctype html>
-    <html><head><meta name="viewport" content="width=device-width, initial-scale=1">
-    <style>
-      body { font: -apple-system-body; margin: 0; padding: 32px 24px; background: #262624; color: #f0eee6; }
-      h1 { font-size: 24px; margin-top: 0; }
-      p { line-height: 1.5; color: #c2c0b6; }
-      a { color: #d97757; font-weight: 600; }
-    </style></head>
-    <body>
-    <h1>The web view works</h1>
-    <p>The app made this page itself, without the internet. If you can read this, WebKit is running.</p>
-    <p id="js">JavaScript is <b>not</b> running.</p>
-    <p>If this page stays up while claude.ai keeps stopping, the problem is specific to claude.ai on this phone.
-    If this page stops too, WebKit itself is failing in this app, which usually comes from something
-    installed on the phone, such as a jailbreak tweak.</p>
-    <p><a href="https://claude.ai/">Back to Claude</a></p>
-    <script>document.getElementById("js").textContent = "JavaScript is running.";</script>
-    </body></html>
-    """
 
     private func makePrivacyReport() -> UIViewController {
         let report = NetworkReportViewController(log: networkLog, blockList: blockList)
@@ -973,18 +858,10 @@ extension WebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         errorView.isHidden = true
-        // A link on the test page, "Back to Claude", leaves it without going through load(_:).
-        if let scheme = webView.url?.scheme, scheme == "http" || scheme == "https" { showingTestPage = false }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pagesFinished += 1
-        if probeArmed {
-            // The probe is in this page already. Take it out of the scripts for later loads.
-            probeArmed = false
-            installUserScripts(on: webView.configuration.userContentController)
-            runProbeMeasurement()
-        }
         DebugLog.shared.info("Loading", "Finished \(Self.shortAddress(webView.url))")
         if reportMemoryAfterLoad {
             reportMemoryAfterLoad = false
@@ -1058,19 +935,6 @@ extension WebViewController {
         // Stopped while in the background: bring the page back when the app is next opened.
         if UIApplication.shared.applicationState == .background {
             reloadWhenActive = true
-            return
-        }
-
-        // The Troubleshoot test page (about:blank) stopping is a result worth showing, not retrying.
-        if webView.url?.scheme == "about" {
-            failedURL = Self.homeURL
-            showError(
-                title: "The test page stopped too",
-                message: "Even a tiny page the app made itself \(Self.describeStop(code)). So WebKit is failing in "
-                    + "this app whatever the page, not because of claude.ai. That usually comes from something "
-                    + "installed on the phone, such as a jailbreak tweak that loads into apps or web pages."
-                    + "\n\n\(DeviceInfo.summary) · \(AppInfo.version)"
-            )
             return
         }
 

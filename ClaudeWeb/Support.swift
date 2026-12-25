@@ -65,6 +65,12 @@ enum AppSettings {
         get { UserDefaults.standard.object(forKey: styleFixKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: styleFixKey) }
     }
+
+    /// Send `UserAgent.newerSafari` instead of the real one. Off unless turned on.
+    static var reportNewerIOS: Bool {
+        get { UserDefaults.standard.bool(forKey: "reportNewerIOS") }
+        set { UserDefaults.standard.set(newValue, forKey: "reportNewerIOS") }
+    }
 }
 
 // MARK: - Content rule lists
@@ -128,6 +134,11 @@ enum DeviceInfo {
 // MARK: - User agent
 
 enum UserAgent {
+    /// What Safari 26.2 sends (it keeps the OS token at 18_7). Gets past version checks that read the
+    /// user agent; it adds no features to this iPhone's WebKit.
+    static let newerSafari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Mobile/15E148 Safari/604.1"
+
     /// WebKit builds the user agent as "Mozilla/5.0 (iPhone; CPU iPhone OS 17_3_1 like Mac OS X)
     /// AppleWebKit/605.1.15 (KHTML, like Gecko)" followed by this application name. Ending it the way
     /// Mobile Safari does makes the app look like Safari on the same iOS version: sites, Google

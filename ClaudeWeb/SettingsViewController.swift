@@ -17,8 +17,7 @@ final class SettingsViewController: UITableViewController {
         var trackerBlocking: Toggle
         var styleFix: Toggle
         var pageScripts: Toggle
-        var loadTestPage: () -> Void
-        var measurePage: () -> Void
+        var newerIOS: Toggle
         var reloadWithoutAddOns: () -> Void
         var clearCache: () -> Void
         var signOutAndReset: () -> Void
@@ -27,7 +26,7 @@ final class SettingsViewController: UITableViewController {
     private enum Row {
         case info(title: String, value: () -> String)
         case toggle(title: String, toggle: Toggle)
-        case debugLog, copyDiagnostics, loadTestPage, measurePage, reloadWithoutAddOns
+        case debugLog, copyDiagnostics, reloadWithoutAddOns
         case privacyReport
         case clearCache, signOutAndReset
     }
@@ -53,11 +52,13 @@ final class SettingsViewController: UITableViewController {
             footer: "Trackers: known analytics and advertising services; Privacy Report shows what was blocked and "
                 + "lets you edit the list. iOS 17 style fix: keeps claude.ai from crashing WebKit on iOS 17.3. "
                 + "Page scripts: the app's extra scripts for the Debug Log, Privacy Report and page colours. "
-                + "Turn these off only to test; changes reload the page.",
+                + "Turn these off only to test. Report a Newer iOS: tells sites this is Safari 26.2; turn it off if "
+                + "something breaks. Changes reload the page.",
             rows: [
                 .toggle(title: "Block Trackers", toggle: actions.trackerBlocking),
                 .toggle(title: "iOS 17 Style Fix", toggle: actions.styleFix),
                 .toggle(title: "Page Scripts", toggle: actions.pageScripts),
+                .toggle(title: "Report a Newer iOS", toggle: actions.newerIOS),
                 .privacyReport,
             ]
         ),
@@ -65,7 +66,7 @@ final class SettingsViewController: UITableViewController {
             title: "Debugging",
             footer: "The debug log records page loads, load errors, the page crashing and why, JavaScript errors "
                 + "from claude.ai and what the iOS 17 style fix did. It stays on this phone.",
-            rows: [.debugLog, .copyDiagnostics, .loadTestPage, .measurePage, .reloadWithoutAddOns]
+            rows: [.debugLog, .copyDiagnostics, .reloadWithoutAddOns]
         ),
         Section(
             title: "Storage",
@@ -180,12 +181,6 @@ final class SettingsViewController: UITableViewController {
         case .copyDiagnostics:
             content.text = "Copy Diagnostics"
             content.textProperties.color = .accent
-        case .loadTestPage:
-            content.text = "Load a Test Page"
-            content.textProperties.color = .accent
-        case .measurePage:
-            content.text = "Measure the Page (Reloads, About 45 Seconds or More)"
-            content.textProperties.color = .accent
         case .reloadWithoutAddOns:
             content.text = "Reload Without Add-ons"
             content.textProperties.color = .accent
@@ -219,10 +214,6 @@ final class SettingsViewController: UITableViewController {
                 message: "Device, versions, the page's recent stops and the latest problems from the debug log. "
                     + "Nothing from your conversations."
             )
-        case .loadTestPage:
-            closeThen(actions.loadTestPage)
-        case .measurePage:
-            closeThen(actions.measurePage)
         case .reloadWithoutAddOns:
             closeThen(actions.reloadWithoutAddOns)
         case .privacyReport:

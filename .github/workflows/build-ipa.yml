@@ -33,7 +33,7 @@ jobs:
           npm install --no-save playwright@1.63.0
           npx playwright install --with-deps chromium
       - name: Test the iOS 17 fix
-        run: node --test tests/style-fix.test.js
+        run: node --test tests/*.test.js
 
   build:
     # Intel runner: GitHub's Apple-silicon macOS runners were too busy to pick jobs up (cancelled
