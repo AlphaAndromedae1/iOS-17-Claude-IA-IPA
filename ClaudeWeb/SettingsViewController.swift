@@ -17,6 +17,7 @@ final class SettingsViewController: UITableViewController {
         var trackerBlocking: Toggle
         var styleFix: Toggle
         var pageScripts: Toggle
+        var safariFillIns: Toggle
         var newerIOS: Toggle
         var reloadWithoutAddOns: () -> Void
         var clearCache: () -> Void
@@ -52,12 +53,13 @@ final class SettingsViewController: UITableViewController {
             footer: "Trackers: known analytics and advertising services; Privacy Report shows what was blocked and "
                 + "lets you edit the list. iOS 17 style fix: keeps claude.ai from crashing WebKit on iOS 17.3. "
                 + "Page scripts: the app's extra scripts for the Debug Log, Privacy Report and page colours. "
-                + "Turn these off only to test. Report a Newer iOS: tells sites this is Safari 26.2; turn it off if "
+                + "Turn these off only to test. Safari Fill-ins: newer browser functions iOS 17.3 lacks; starts off, except inside artifacts. Report a Newer iOS: tells sites this is Safari 26.2; turn it off if "
                 + "something breaks. Changes reload the page.",
             rows: [
                 .toggle(title: "Block Trackers", toggle: actions.trackerBlocking),
                 .toggle(title: "iOS 17 Style Fix", toggle: actions.styleFix),
                 .toggle(title: "Page Scripts", toggle: actions.pageScripts),
+                .toggle(title: "Safari Fill-ins", toggle: actions.safariFillIns),
                 .toggle(title: "Report a Newer iOS", toggle: actions.newerIOS),
                 .privacyReport,
             ]

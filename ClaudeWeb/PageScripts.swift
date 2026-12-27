@@ -11,9 +11,6 @@ enum PageScripts {
     static let styleSheetMessage = "styleSheet"
     static let pageErrorMessage = "pageError"
 
-    /// Reports JavaScript errors, files that failed to load and Content Security Policy refusals to
-    /// Settings > Debug Log. Listens only; it doesn't change how errors are handled. At most 100
-    /// reports per page, to keep a noisy page from flooding the log.
     /// Stand-ins for functions Safari gained after 17.3, each added only where it's missing. They
     /// don't reach workers, and engine features such as WebGPU can't be added this way.
     static let polyfills = #"""
@@ -66,6 +63,10 @@ enum PageScripts {
     })();
     """#
 
+    /// Reports JavaScript errors, files that failed to load and Content Security Policy refusals to
+    /// Settings > Debug Log. Errors the page catches itself are
+    /// picked up from `console.error`, which still runs as before. At most 100
+    /// reports per page, to keep a noisy page from flooding the log.
     static let errorReporter = #"""
     (function () {
       if (window.top !== window || window.__claudeWebErrors) return;
@@ -93,6 +94,20 @@ enum PageScripts {
       function short(url) {
         return String(url || "").split("#")[0].split("?")[0];
       }
+
+      // An error screen such as "This page ran into a problem" catches the error itself, so it only
+      // shows up here. Only the Error is sent, never the other arguments.
+      var consoleError = console.error;
+      console.error = function () {
+        for (var i = 0; i < arguments.length; i++) {
+          var error = arguments[i];
+          if (error instanceof Error) {
+            send("exception", "console.error: " + error.message, String(error.stack || ""));
+            break;
+          }
+        }
+        return consoleError.apply(this, arguments);
+      };
 
       window.addEventListener("error", function (event) {
         var target = event.target;

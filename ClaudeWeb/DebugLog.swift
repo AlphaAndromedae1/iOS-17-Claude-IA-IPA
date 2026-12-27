@@ -39,7 +39,12 @@ final class DebugLog: NSObject {
         super.init()
         if let data = try? Data(contentsOf: fileURL),
            let saved = try? JSONDecoder().decode([Entry].self, from: data) {
-            entries = saved
+            entries = saved.map { entry in
+                var entry = entry
+                entry.details = entry.details.map(Self.redact)
+                return Entry(id: entry.id, date: entry.date, level: entry.level, category: entry.category,
+                             message: Self.redact(entry.message), details: entry.details, count: entry.count)
+            }
         }
     }
 
@@ -60,11 +65,14 @@ final class DebugLog: NSObject {
     }
 
     func add(_ level: Entry.Level, _ category: String, _ message: String, details: String? = nil) {
-        let message = String(message.prefix(500))
-        let details = details.map { String($0.prefix(20000)) }
+        // Redacted here, so no id reaches the log, Copy Diagnostics or the system log.
+        let message = Self.redact(String(message.prefix(500)))
+        let details = details.map { Self.redact(String($0.prefix(20000))) }
 
+        // Only repeats close together are merged, so "×6" can't stand for six loads minutes apart.
         if let index = entries.suffix(20).lastIndex(where: {
             $0.level == level && $0.category == category && $0.message == message
+                && Date().timeIntervalSince($0.date) < 10
         }) {
             // Moved to the end, so the list stays in time order and this entry shows its latest time.
             var repeated = entries.remove(at: index)
@@ -87,6 +95,15 @@ final class DebugLog: NSObject {
         NSLog("[ClaudeWeb] %@ · %@ · %@", level.rawValue, category, message)
         NotificationCenter.default.post(name: .debugLogDidChange, object: self)
         scheduleSave()
+    }
+
+    /// Hides chat, project, session and artifact ids.
+    static func redact(_ text: String) -> String {
+        text.replacingOccurrences(of: "(/artifact/)[A-Za-z0-9_-]+", with: "$1[id]", options: .regularExpression)
+        .replacingOccurrences(
+            of: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|session_[A-Za-z0-9]{8,}",
+            with: "[id]", options: .regularExpression
+        )
     }
 
     func clear() {

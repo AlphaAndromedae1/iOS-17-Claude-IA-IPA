@@ -1,4 +1,3 @@
-import Darwin
 import SafariServices
 import UIKit
 import WebKit
@@ -8,7 +7,7 @@ import WebKit
 /// iOS 16.4 and later ship a WebKit that runs claude.ai unmodified, so unlike wrappers
 /// built for older iOS this one does not intercept, transpile or re-evaluate the site's
 /// JavaScript. Doing that for every module is what exhausted memory and made iOS stop
-/// the web process. The page gets two small read-only scripts (see `PageScripts`), and
+/// the web process. The page gets a few small scripts (see `PageScripts`), and
 /// requests to known trackers are blocked inside WebKit (see `BlockList`).
 final class WebViewController: UIViewController {
 
@@ -39,12 +38,11 @@ final class WebViewController: UIViewController {
     private var crashDates: [Date] = []
     fileprivate var stopLog: [(date: Date, reason: String)] = []
     private var pagesFinished = 0
-    /// Set by Troubleshoot > Reload Without Add-ons, until the app is next opened.
+    /// Set by Settings > Reload Without Add-ons, until the app is next opened.
     private var addOnsDisabled = false
     private var reloadWhenActive = false
     private var lastMemoryRelief: Date?
     private var backgroundedAt: Date?
-    private var reportMemoryAfterLoad = false
     /// The page was dropped when the app went to the background, and is rebuilt on return from `pageBeforeDrop`.
     private var droppedPage = false
     /// Set from the background notification to the foreground one, so a clean-up that finishes meanwhile knows.
@@ -56,10 +54,6 @@ final class WebViewController: UIViewController {
     /// Keeps the app running for a moment after it goes to the background, so the drop can happen before iOS suspends it.
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var pendingDrop: DispatchWorkItem?
-    /// The web content process of the page that was dropped, checked on return to see whether it exited.
-    private var processBeforeDrop: pid_t?
-    /// Counts each time the app goes to the background, so every memory entry in the log has its own message.
-    private var memoryCycle = UserDefaults.standard.integer(forKey: "MemoryCycle")
     private var downloads: [WKDownload: URL] = [:]
     private var statusBarStyle: UIStatusBarStyle = .default
 
@@ -120,10 +114,6 @@ final class WebViewController: UIViewController {
                            name: UIApplication.willEnterForegroundNotification, object: nil)
         center.addObserver(self, selector: #selector(memoryWarning),
                            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
-        center.addObserver(self, selector: #selector(deviceLocked),
-                           name: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil)
-        center.addObserver(self, selector: #selector(deviceUnlocked),
-                           name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
         center.addObserver(self, selector: #selector(thermalStateChanged),
                            name: ProcessInfo.thermalStateDidChangeNotification, object: nil)
 
@@ -210,8 +200,13 @@ final class WebViewController: UIViewController {
                 )
             }
         }
+        // Switched off, they still go into the artifact viewer's frames: its 3D designs refuse to run
+        // without Promise.withResolvers, which Safari gained in 17.4.
+        add(AppSettings.safariFillInsEnabled
+                ? PageScripts.polyfills
+                : "if (/(^|\\.)claudeusercontent\\.com$/.test(location.hostname)) {\n\(PageScripts.polyfills)\n}",
+            .atDocumentStart, mainFrameOnly: false)
         if AppSettings.pageScriptsEnabled {
-            add(PageScripts.polyfills, .atDocumentStart, mainFrameOnly: false)
             add(PageScripts.errorReporter, .atDocumentStart)
             add(PageScripts.networkObserver, .atDocumentStart)
             add(PageScripts.pageColors, .atDocumentEnd)
@@ -282,7 +277,6 @@ final class WebViewController: UIViewController {
               ["/", "/new"].contains(url.path) || ["/chat/", "/project/", "/code/"].contains(where: url.path.hasPrefix),
               presentedViewController == nil else { return }
         pageBeforeDrop = url
-        processBeforeDrop = MemoryReport.webContentProcess(of: page)
         droppedPage = true
         progressObservation = nil
         // Detach first, so late callbacks from the dropped page don't reach this controller.
@@ -325,7 +319,6 @@ final class WebViewController: UIViewController {
         if error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled { return }
         // 102: the load became a download or was cancelled by policy. 204: handled by a plug-in.
         if error.domain == "WebKitErrorDomain" && (error.code == 102 || error.code == 204) { return }
-        reportMemoryAfterLoad = false  // a real failure: the page after the reload won't be the one reported
 
         let failing = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url
         DebugLog.shared.error(
@@ -382,9 +375,6 @@ final class WebViewController: UIViewController {
     @objc private func appDidEnterBackground() {
         inBackground = true
         backgroundedAt = Date()
-        memoryCycle += 1
-        UserDefaults.standard.set(memoryCycle, forKey: "MemoryCycle")  // kept across launches, so entries stay distinct
-        DebugLog.shared.info("Memory", "Going to the background, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
         rememberCurrentPage()
         DebugLog.shared.save()
         emptyMemoryCaches()
@@ -412,12 +402,7 @@ final class WebViewController: UIViewController {
         pendingDrop?.cancel()
         pendingDrop = nil
         if inBackground, webView != nil {
-            let away = backgroundedAt.map { Int(Date().timeIntervalSince($0)) } ?? Int(Self.dropDelay)
             dropPage()
-            if webView == nil {
-                DebugLog.shared.info("Memory", "Dropped the page after \(away) seconds in the background, cycle \(memoryCycle)")
-                DebugLog.shared.save()  // saved now, in case iOS closes the suspended app before it's next saved
-            }
         }
         endBackgroundTask()
     }
@@ -436,19 +421,19 @@ final class WebViewController: UIViewController {
     }
 
     @objc private func thermalStateChanged() {
-        let name = MemoryReport.thermalName
-        Task { @MainActor [weak self] in
-            DebugLog.shared.info("Device", "Thermal state \(name), cycle \(self?.memoryCycle ?? 0)")
+        let name = Self.thermalName
+        Task { @MainActor in DebugLog.shared.info("Device", "Thermal state \(name)") }
+    }
+
+    /// The device's thermal state as iOS reports it.
+    private nonisolated static var thermalName: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: return "nominal"
+        case .fair: return "fair"
+        case .serious: return "serious"
+        case .critical: return "critical"
+        @unknown default: return "unknown"
         }
-    }
-
-    /// The device locks and unlocks separately from the app: an unlock can bring the app back without a tap.
-    @objc private func deviceLocked() {
-        DebugLog.shared.info("Device", "Locked, cycle \(memoryCycle)")
-    }
-
-    @objc private func deviceUnlocked() {
-        DebugLog.shared.info("Device", "Unlocked, cycle \(memoryCycle)")
     }
 
     /// Gives back what memory the app can without affecting the page: WebKit's in-memory cache
@@ -481,13 +466,6 @@ final class WebViewController: UIViewController {
         cancelDrop()
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
-        DebugLog.shared.info("Memory", "Back in the app, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
-        if let pid = processBeforeDrop {
-            // kill with signal 0 only asks whether the process exists. ESRCH means it has gone.
-            let exists = kill(pid, 0) == 0 || errno == EPERM
-            processBeforeDrop = nil
-            DebugLog.shared.info("Memory", "Dropped page's process \(pid): " + (exists ? "still running" : "gone"))
-        }
         // Clean first, then load once: loading while it cleans, then reloading, cut the first load short
         // and every file it was fetching reported "Couldn't load".
         CacheJanitor.cleanIfNeeded(throttled: true) { [weak self] cleared in
@@ -496,7 +474,6 @@ final class WebViewController: UIViewController {
             if self.droppedPage, !self.inBackground {
                 self.droppedPage = false
                 self.reloadWhenActive = false  // a stop reported for the dropped page isn't this one's
-                self.reportMemoryAfterLoad = true
                 self.spinner.startAnimating()  // the page is blank until it loads
                 DebugLog.shared.info("App", "Rebuilt the page after \(Int(away / 60)) minutes in the background")
                 self.webView = self.makeWebView()
@@ -504,7 +481,6 @@ final class WebViewController: UIViewController {
                 self.installContentRules { [weak self] in self?.load(self?.pageBeforeDrop ?? Self.homeURL) }
             } else if self.reloadWhenActive {
                 self.reloadWhenActive = false
-                self.reportMemoryAfterLoad = true
                 self.reloadPage()
             } else if cleared {
                 self.reloadPage()
@@ -661,6 +637,14 @@ final class WebViewController: UIViewController {
                     self?.applyBlockingSettings(trackersChanged: false)
                 }
             ),
+            safariFillIns: .init(
+                isOn: { AppSettings.safariFillInsEnabled },
+                set: { [weak self] on in
+                    AppSettings.safariFillInsEnabled = on
+                    DebugLog.shared.info("Settings", "Safari fill-ins turned \(on ? "on" : "off")")
+                    self?.applyBlockingSettings(trackersChanged: false)
+                }
+            ),
             newerIOS: .init(
                 isOn: { AppSettings.reportNewerIOS },
                 set: { [weak self] on in
@@ -677,7 +661,7 @@ final class WebViewController: UIViewController {
         present(UINavigationController(rootViewController: SettingsViewController(actions: actions)), animated: true)
     }
 
-    /// Takes out everything the app adds to the page (both scripts and the tracker block list) until
+    /// Takes out everything the app adds to the page (the scripts and the tracker block list) until
     /// the app is next opened, to rule them out as the cause.
     private func reloadWithoutAddOns() {
         addOnsDisabled = true
@@ -710,9 +694,10 @@ final class WebViewController: UIViewController {
                 + (addOnsDisabled ? "off until the app is reopened" : "on"),
             "Style sheets loaded through the iOS 17 fix: \(styleSheetFetcher.loadedSheets), fixed: "
                 + (styleSheetFetcher.fixedSheets.isEmpty ? "none" : styleSheetFetcher.fixedSheets.joined(separator: ", ")),
-            "Report a newer iOS: \(AppSettings.reportNewerIOS ? "on" : "off")",
+            "Report a newer iOS: \(!addOnsDisabled && AppSettings.reportNewerIOS ? "on" : "off")",
             "iOS 17 style fix: \(!addOnsDisabled && AppSettings.styleFixEnabled ? "on" : "off")"
-                + ", page scripts: \(!addOnsDisabled && AppSettings.pageScriptsEnabled ? "on" : "off")",
+                + ", page scripts: \(!addOnsDisabled && AppSettings.pageScriptsEnabled ? "on" : "off")"
+                + ", Safari fill-ins: \(!addOnsDisabled && AppSettings.safariFillInsEnabled ? "on" : "off")",
             "Tracker blocking: \(blockList.isEnabled ? "on" : "off"), \(blockList.hosts.count) addresses",
             "Current page: " + currentPage,
             appData,
@@ -863,10 +848,6 @@ extension WebViewController: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pagesFinished += 1
         DebugLog.shared.info("Loading", "Finished \(Self.shortAddress(webView.url))")
-        if reportMemoryAfterLoad {
-            reportMemoryAfterLoad = false
-            DebugLog.shared.info("Memory", "After the page reloaded, cycle \(memoryCycle)", details: MemoryReport.summary(of: webView))
-        }
         endProgress()
         spinner.stopAnimating()
         errorView.isHidden = true

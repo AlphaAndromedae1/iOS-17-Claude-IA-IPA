@@ -54,6 +54,13 @@ enum AppSettings {
         set { UserDefaults.standard.set(newValue, forKey: pageScriptsKey) }
     }
 
+    /// `PageScripts.polyfills`, switched apart from the other page scripts. Off unless turned on:
+    /// a photo upload in chat failed with the page scripts on, and these are the newest of them.
+    static var safariFillInsEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: "SafariFillInsEnabled") }
+        set { UserDefaults.standard.set(newValue, forKey: "SafariFillInsEnabled") }
+    }
+
     /// Clear the cache when it gets big or old (see `CacheJanitor`). On unless turned off.
     static var autoClearCache: Bool {
         get { UserDefaults.standard.object(forKey: autoClearCacheKey) as? Bool ?? true }
