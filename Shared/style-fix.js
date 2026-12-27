@@ -30,12 +30,15 @@
   window.__claudeWebStyleFix = true;
 
   // Keep in step with StyleFixRules.hosts in the app.
-  var OWN_HOST = /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/i;
+  var CLAUDE_HOST = /(^|\.)(claude\.ai|claude\.com|anthropic\.com)$/i;
   // Not after a letter, digit or "-", so text that has already been renamed isn't renamed again.
   var RELATIVE_COLOR = /(^|[^\w-])(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(\s*from\s/gi;
   var HAS = /:has\(/gi;
   // What the app provides (see the top of this file).
   var host = window.__claudeStyleFixHost || {};
+  // On a site added in the Safari tweak, the sheets come from anywhere (GitHub's are on another host).
+  // shortcut: an @import inside a sheet stays blocked there; follow imports if a site needs them.
+  var OWN_HOST = host.allSites ? /./ : CLAUDE_HOST;
 
   function report(message) {
     try { if (host.report) host.report(message); } catch (e) {}

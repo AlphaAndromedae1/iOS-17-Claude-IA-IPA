@@ -37,8 +37,8 @@ each of those files itself and renames every relative colour to an unknown funct
 unknown functions instead of crashing, the same way it treats any CSS feature it doesn't support.
 The corrected CSS is then added to the page right where the original `<link>` was. Files without
 relative colours are added unchanged. Style sheets the page preloads (`<link rel="preload" as="style">`) are
-blocked and answered the same way, so nothing waiting on them gets stuck. Settings → Debug Log lists every file that went through the
-fix, and whether anything was changed.
+blocked and answered the same way, so nothing waiting on them gets stuck. Settings → Debug Log records files that couldn't be fixed, and
+a check of each page after it loads.
 
 A second iOS 17.3 crash comes from CSS `:has()` selectors. When the page changes (on the plugins
 page, for example), WebKit re-checks them and sometimes crashes (in
@@ -87,37 +87,42 @@ Safari on iOS 17.3 crashes on claude.ai for the same WebKit bugs. On a jailbroke
 such as Dopamine), the **Claude iOS 17 Fix for Safari** tweak applies the same fix to Safari, and to
 Safari views inside other apps:
 
-1. Get `io.github.alphaandromedae1.claudewebsafarifix_…_iphoneos-arm64.deb` from the **Releases**
-   page, or from the latest *Build IPA* run → *Artifacts* → `ClaudeWebSafariFix-deb`.
+1. Get the `.deb` from the latest *Build Safari tweak* run → *Artifacts* → `ClaudeWebSafariFix-deb`.
 2. Install it: open the `.deb` in **Sileo** or **Filza** and tap Install, or run
    `sudo dpkg -i <file>.deb` in a terminal.
 3. Swipe Safari away in the app switcher and reopen it.
 
 The tweak adds the app's two pieces to every web view Safari makes. A blocking rule stops WebKit
 loading style sheets from Claude's servers on Claude's sites. `Shared/style-fix.js`, compiled into
-the tweak, then loads, corrects and inserts them. Other sites are untouched: the rule only applies
-on claude.ai, claude.com and anthropic.com, and the script exits straight away anywhere else. To
-undo it, remove the tweak in Sileo. The tweak's source is in `SafariTweak/`, and GitHub Actions
-builds it with [Theos](https://theos.dev).
+the tweak, then loads, corrects and inserts them. To fix another site,
+shake the phone in Safari, add its address and reload the page. There, every https style sheet is
+rewritten; the ones the page can't read itself are fetched without cookies. That can change a site's
+layout, and it doesn't help with a site that needs newer JavaScript. Other sites are untouched. To
+undo it, remove the tweak in Sileo. The tweak's source is in `SafariTweak/`.
 
 ## Settings & Debug Log
 
 Shake the phone and choose **Settings & Debug Log**, or tap the button on the error screen.
 
 - **Claude Web:** app version, device, iOS version, and whether the add-ons are on.
-- **Blocking:** switches for *Block Trackers* and the *iOS 17 Style Fix*, plus *Privacy Report & Block
-  List* for editing the blocked addresses. Each switch reloads the page.
+- **Blocking:** switches for *Block Trackers*, the *iOS 17 Style Fix*, *Page Scripts*, *Safari
+  Fill-ins* (off unless turned on, except inside artifacts) and *Report a Newer iOS*, plus *Privacy Report & Block List* for
+  editing the blocked addresses. Each switch reloads the page.
+- **Artifacts:** if one says this browser isn't supported, try iOS Settings → Claude Web → *Allow
+  Cross-Website Tracking*, then reopen the app. It relaxes tracking protection for everything opened in
+  the app, so it's off by default.
 - **Debug Log:** what happened, newest first, with a *Problems* filter. Tap an entry for its full
   details; *Share* sends the whole log as text. It records:
   - page loads, load errors (error domain, code and address), HTTP errors, Cloudflare checks
   - the web page crashing or hitting the memory limit, with WebKit's reason code
   - JavaScript errors and unhandled promise rejections from claude.ai, with stack traces
   - files that failed to load, and requests refused by the page's Content Security Policy
-  - style sheets the iOS 17 fix corrected, or couldn't
+  - style sheets the iOS 17 fix couldn't load, and a check of each page's corrected copies
   - downloads, pop-up windows and low-memory warnings
 
   The log stays on the phone, in the app's Caches folder, and keeps the last 500 entries, so it survives
-  closing the app. Page addresses are logged without their query strings. Nothing from your
+  closing the app. Page addresses are logged without their query strings, and chat, project and session
+  ids are replaced with `[id]`. Nothing from your
   conversations is recorded.
 - **Copy Diagnostics:** a short summary, plus the latest problems from the log, to paste into a chat.
 - **Reload Without Add-ons:** see Troubleshooting below.
@@ -271,8 +276,7 @@ To change the home-screen name, edit `CFBundleDisplayName` in `Supporting/Info.p
 
 ### Debugging
 
-Debug builds run from Xcode can be inspected; the release IPA built by GitHub Actions can't. To inspect a
-debug build, connect the iPhone to a Mac and enable Settings → Safari → Advanced → Web Inspector. Then, in
+The page can be inspected, in debug builds and the release IPA. To inspect it, connect the iPhone to a Mac and enable Settings → Safari → Advanced → Web Inspector. Then, in
 Safari on the Mac, choose Develop → *your iPhone* → claude.ai.
 
 ### Tests

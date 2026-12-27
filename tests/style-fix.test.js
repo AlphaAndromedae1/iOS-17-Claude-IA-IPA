@@ -369,3 +369,16 @@ test("a page that requires Trusted Types still accepts its own TrustedHTML", asy
   assert.strictEqual(text, "hi");
   await page.close();
 });
+
+test("another host's style sheet is fixed only on a site added in the Safari tweak", async () => {
+  const other = "https://github.githubassets.com/assets/a.css";
+  const html = `<link rel="stylesheet" href="${other}">`;
+  const added = await openPage(browser, { html, sheets: { [other]: CRASHING_CSS }, allSites: true });
+  await sheetsDone(added, 1);
+  assert.doesNotMatch(await pageCSS(added), HAS);
+  await added.close();
+  const untouched = await openPage(browser, { html, sheets: { [other]: CRASHING_CSS } });
+  await untouched.waitForTimeout(500);
+  assert.strictEqual(untouched.downloads[other], undefined);
+  await untouched.close();
+});

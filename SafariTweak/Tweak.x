@@ -7,10 +7,11 @@
 //     Claude's sites, so it never parses the originals;
 //   - Shared/style-fix.js at document start on those sites, which loads the sheets itself, renames
 //     what crashes WebKit, and adds the corrected CSS to the page.
-// Nothing happens on other sites: the rules only apply on Claude's domains, and the script returns
-// straight away anywhere else.
+// Other sites can be added on the phone: shake in Safari. On those, every https style sheet gets the
+// same treatment. Anywhere else nothing happens.
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import "StyleFixJS.h"
 
@@ -23,6 +24,36 @@ static NSHashTable<WKUserContentController *> *configuredControllers;
 static WKContentRuleList *ruleList;
 static BOOL compilingRuleList;
 static id<WKScriptMessageHandlerWithReply> styleSheetFetcher;
+static NSString *const kSitesRuleListIdentifier = @"ClaudeWebSafariFixSites";
+static NSString *const kSitesKey = @"ClaudeWebFixSites";
+static NSString *const kScriptMarker = @"/*ClaudeWebSafariFix*/";
+static WKContentRuleList *sitesRuleList;
+static NSString *scriptSource;
+
+#pragma mark - The added sites
+
+// Kept in this app's own settings, so Safari and Safari views in other apps each have their own list.
+static NSArray<NSString *> *Sites(void) {
+    return [NSUserDefaults.standardUserDefaults stringArrayForKey:kSitesKey] ?: @[];
+}
+
+// "https://www.GitHub.com/x" -> "github.com"; nil for anything that isn't a host name.
+static NSString *CleanSite(NSString *text) {
+    text = [text.lowercaseString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (![text containsString:@"://"]) text = [@"https://" stringByAppendingString:text ?: @""];
+    NSString *host = [NSURL URLWithString:text].host;
+    if ([host hasPrefix:@"www."]) host = [host substringFromIndex:4];
+    NSRange match = [host ?: @"" rangeOfString:@"^[a-z0-9-]+(\\.[a-z0-9-]+)+$" options:NSRegularExpressionSearch];
+    return match.location == NSNotFound ? nil : host;
+}
+
+static BOOL IsListedHost(NSString *host) {
+    host = host.lowercaseString;
+    for (NSString *site in Sites()) {
+        if ([host isEqualToString:site] || [host hasSuffix:[@"." stringByAppendingString:site]]) return YES;
+    }
+    return NO;
+}
 
 #pragma mark - What goes into the page
 
@@ -34,11 +65,11 @@ static BOOL IsClaudeHost(NSString *host) {
     return NO;
 }
 
-// style-fix.js, preceded by the host object it expects, and only on Claude's sites.
+// style-fix.js, preceded by the host object it expects, only on Claude's sites and the added ones.
 static NSString *ScriptSource(void) {
-    static NSString *source;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    if (!scriptSource) {
+        NSData *data = [NSJSONSerialization dataWithJSONObject:Sites() options:0 error:nil];
+        NSString *sites = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"[]";
         NSString *styleFix = [NSString stringWithUTF8String:kStyleFixJS];
         NSString *host = [NSString stringWithFormat:
             @"(function () {\n"
@@ -54,15 +85,24 @@ static NSString *ScriptSource(void) {
             @"    }\n"
             @"  };\n"
             @"})();\n", kMessageHandlerName];
-        // Runs in every frame of a page whose top-level site is Claude's (the frame's own site can be
-        // another), the same pages where the rule list blocks the style sheets (if-domain).
-        source = [NSString stringWithFormat:
-            @"if (/^https:\\/\\/([^\\/:]+\\.)?(claude\\.ai|claude\\.com|anthropic\\.com)([:\\/]|$)/i.test("
-            @"location.ancestorOrigins && location.ancestorOrigins.length"
-            @" ? location.ancestorOrigins[location.ancestorOrigins.length - 1] : location.href)) {\n%@\n%@\n}\n",
-            host, styleFix];
-    });
-    return source;
+        // Runs in every frame of a page whose top-level site is Claude's or an added one (the frame's own
+        // site can be another), the same pages where the rule lists block the style sheets (if-domain).
+        scriptSource = [NSString stringWithFormat:
+            @"%@\n(function () {\n"
+            @"var top = location.ancestorOrigins && location.ancestorOrigins.length"
+            @" ? location.ancestorOrigins[location.ancestorOrigins.length - 1] : location.href;\n"
+            @"var name = \"\";\n"
+            @"try { var url = new URL(top); if (/^https?:$/.test(url.protocol)) name = url.hostname; } catch (e) {}\n"
+            @"var claude = top.indexOf(\"https:\") === 0 && /(^|\\.)(claude\\.ai|claude\\.com|anthropic\\.com)$/i.test(name);\n"
+            @"var listed = %@.some(function (site) { return name === site || name.endsWith(\".\" + site); });\n"
+            @"if (!claude && !listed) return;\n"
+            @"%@\n"
+            @"window.__claudeStyleFixHost.allSites = listed;\n"
+            @"%@\n"
+            @"})();\n",
+            kScriptMarker, sites, host, styleFix];
+    }
+    return scriptSource;
 }
 
 static WKUserScript *MakeUserScript(void) {
@@ -89,11 +129,50 @@ static NSString *RuleListJSON(void) {
     return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
 }
 
+static NSString *SitesRuleListJSON(NSArray<NSString *> *sites) {
+    NSMutableArray *domains = [NSMutableArray array];
+    for (NSString *site in sites) [domains addObject:[@"*" stringByAppendingString:site]];
+    NSArray *rules = @[@{
+        @"trigger": @{@"url-filter": @"^https://", @"resource-type": @[@"style-sheet"], @"if-domain": domains},
+        @"action": @{@"type": @"block"},
+    }];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
 #pragma mark - Downloading style sheets the page can't read
 
+// shortcut: no cookies, so a site that only serves its CSS to signed-in visitors stays unstyled.
+static void FetchPublicStyleSheet(NSURL *url, void (^replyHandler)(id, NSString *)) {
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        configuration.HTTPShouldSetCookies = NO;
+        configuration.HTTPCookieStorage = nil;
+        configuration.URLCredentialStorage = nil;
+        session = [NSURLSession sessionWithConfiguration:configuration];
+    });
+    [[session dataTaskWithRequest:[NSURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:30]
+                completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+        BOOL css = http.statusCode >= 200 && http.statusCode < 300
+            && [http.MIMEType.lowercaseString isEqualToString:@"text/css"]
+            && [http.URL.scheme.lowercaseString isEqualToString:@"https"];
+        NSString *text = nil;
+        if (css && data) {
+            text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]
+                ?: [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            replyHandler(text, text ? nil : error.localizedDescription ?: @"Not a public style sheet");
+        });
+    }] resume];
+}
+
 // When the page isn't allowed to read a style sheet (no CORS headers), style-fix.js asks here.
-// Only .css files on Claude's own domains are fetched, for Claude's own pages, with the page's
-// cookies and user agent.
+// Claude's pages get .css files from Claude's domains, with the page's cookies and user agent. Added
+// sites get public style sheets only: no cookies, and the answer must be text/css.
 @interface ClaudeWebStyleSheetFetcher : NSObject <WKScriptMessageHandlerWithReply>
 @end
 
@@ -107,9 +186,17 @@ static NSString *RuleListJSON(void) {
     NSURL *url = address ? [NSURL URLWithString:address] : nil;
     // Every page in Safari can send this, and the request carries Claude's cookies: answer only
     // Claude's own pages, and only for style sheets, so no other site can read the API through it.
-    if (!url || ![url.scheme.lowercaseString isEqualToString:@"https"] || !IsClaudeHost(url.host)
-        || ![url.path.lowercaseString hasSuffix:@".css"] || !IsClaudeHost(message.frameInfo.securityOrigin.host)) {
-        replyHandler(nil, @"Only Claude's own style sheets can be fetched");
+    NSString *frameHost = message.frameInfo.securityOrigin.host;
+    BOOL https = [url.scheme.lowercaseString isEqualToString:@"https"];
+    BOOL claude = https && IsClaudeHost(url.host) && IsClaudeHost(frameHost)
+        && [url.path.lowercaseString hasSuffix:@".css"];
+    if (!claude) {
+        // Frames from other hosts on an added page have their sheets blocked too.
+        if (https && (IsListedHost(frameHost) || IsListedHost(message.webView.URL.host))) {
+            FetchPublicStyleSheet(url, replyHandler);
+        } else {
+            replyHandler(nil, @"This page can't have that style sheet fetched");
+        }
         return;
     }
     NSString *userAgent = [body[@"userAgent"] isKindOfClass:NSString.class] ? body[@"userAgent"] : nil;
@@ -187,6 +274,30 @@ static void CompileRuleList(void) {
     }];
 }
 
+static void CompileSitesRuleList(void) {
+    NSArray<NSString *> *sites = Sites();
+    for (WKUserContentController *controller in configuredControllers) {
+        if (sitesRuleList) [controller removeContentRuleList:sitesRuleList];
+    }
+    sitesRuleList = nil;
+    NSLog(@"%@ %lu added sites", kLogPrefix, (unsigned long)sites.count);
+    NSString *json = sites.count ? SitesRuleListJSON(sites) : nil;
+    if (!json) return;
+    [WKContentRuleListStore.defaultStore compileContentRuleListForIdentifier:kSitesRuleListIdentifier
+                                                       encodedContentRuleList:json
+                                                            completionHandler:^(WKContentRuleList *list, NSError *error) {
+        if (!list) {
+            NSLog(@"%@ Couldn't compile the added sites' rules: %@", kLogPrefix, error);
+            return;
+        }
+        if (![Sites() isEqualToArray:sites]) return;  // changed meanwhile; that compile wins
+        sitesRuleList = list;
+        for (WKUserContentController *controller in configuredControllers) {
+            [controller addContentRuleList:list];
+        }
+    }];
+}
+
 static void SetUpController(WKUserContentController *controller) {
     if (!controller || [configuredControllers containsObject:controller]) return;
     [configuredControllers addObject:controller];
@@ -197,7 +308,83 @@ static void SetUpController(WKUserContentController *controller) {
     } else {
         CompileRuleList();  // added to this controller too when it's ready
     }
+    if (sitesRuleList) [controller addContentRuleList:sitesRuleList];
 }
+
+#pragma mark - Shake to change the list
+
+// Swaps our script for one with the new list, keeping the scripts Safari added itself.
+static void SaveSites(NSArray<NSString *> *sites) {
+    [NSUserDefaults.standardUserDefaults setObject:sites forKey:kSitesKey];
+    scriptSource = nil;
+    for (WKUserContentController *controller in configuredControllers.allObjects) {
+        NSArray<WKUserScript *> *scripts = [controller.userScripts copy];
+        [configuredControllers removeObject:controller];  // so the hook below doesn't add ours back
+        [controller removeAllUserScripts];
+        for (WKUserScript *script in scripts) {
+            if (![script.source hasPrefix:kScriptMarker]) [controller addUserScript:script];
+        }
+        [controller addUserScript:MakeUserScript()];
+        [configuredControllers addObject:controller];
+    }
+    CompileSitesRuleList();
+}
+
+// The web view on screen, to offer its site.
+static WKWebView *VisibleWebView(UIView *view) {
+    if (view.hidden || view.alpha < 0.01) return nil;
+    if ([view isKindOfClass:WKWebView.class]) return view.window ? (WKWebView *)view : nil;
+    for (UIView *subview in view.subviews.reverseObjectEnumerator) {
+        WKWebView *found = VisibleWebView(subview);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void ShowSites(UIWindow *window) {
+    UIViewController *top = window.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    if (!top || [top isKindOfClass:UIAlertController.class]) return;
+    NSString *current = CleanSite(VisibleWebView(window).URL.host ?: @"");
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"iOS 17 Fix"
+        message:@"Add a site that crashes or looks broken. Reload the page after a change."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"example.com";
+        field.text = current;
+        field.keyboardType = UIKeyboardTypeURL;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Add site" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *site = CleanSite(weakAlert.textFields.firstObject.text);
+        if (site && !IsClaudeHost(site) && ![Sites() containsObject:site]) SaveSites([Sites() arrayByAddingObject:site]);
+    }]];
+    for (NSString *site in Sites()) {
+        [alert addAction:[UIAlertAction actionWithTitle:[@"Remove " stringByAppendingString:site]
+            style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            NSMutableArray *sites = [Sites() mutableCopy];
+            [sites removeObject:site];
+            SaveSites(sites);
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
+%hook UIWindow
+
+- (void)motionEnded:(UIEventSubtype)motion withEvent:(UIEvent *)event {
+    if (motion == UIEventSubtypeMotionShake && self.isKeyWindow) {
+        ShowSites(self);
+        return;
+    }
+    %orig;
+}
+
+%end
 
 %hook WKWebView
 
@@ -219,6 +406,7 @@ static void SetUpController(WKUserContentController *controller) {
 - (void)removeAllContentRuleLists {
     %orig;
     if (ruleList && [configuredControllers containsObject:self]) [self addContentRuleList:ruleList];
+    if (sitesRuleList && [configuredControllers containsObject:self]) [self addContentRuleList:sitesRuleList];
 }
 
 - (void)removeAllScriptMessageHandlers {
@@ -234,6 +422,7 @@ static void SetUpController(WKUserContentController *controller) {
     // Compile early, so the rules are usually ready before Safari restores its tabs.
     dispatch_async(dispatch_get_main_queue(), ^{
         CompileRuleList();
+        CompileSitesRuleList();
     });
     NSLog(@"%@ Loaded into %@", kLogPrefix, NSBundle.mainBundle.bundleIdentifier);
 }

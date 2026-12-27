@@ -19,9 +19,9 @@ function launch() {
 }
 
 // `sheets` maps each style sheet URL to its text. `page.downloads` counts the script's fetches per URL.
-async function openPage(browser, { html, sheets = {} }) {
+async function openPage(browser, { html, sheets = {}, allSites = false }) {
   const page = await browser.newPage();
-  await page.addInitScript(host + fix);
+  await page.addInitScript(host + (allSites ? "window.__claudeStyleFixHost.allSites = true;" : "") + fix);
   const downloads = {};
   await page.route("**/*", (route) => {
     const request = route.request();

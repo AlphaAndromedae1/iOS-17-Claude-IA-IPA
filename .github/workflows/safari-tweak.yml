@@ -1,0 +1,42 @@
+name: Build Safari tweak
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["SafariTweak/**", "Shared/style-fix.js", "scripts/embed-js.py", ".github/workflows/safari-tweak.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safari-tweak:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install make dpkg xz
+          # ldid's openssl dependency can fail to link over the runner's own copy, which stops brew.
+          brew install ldid || true
+          for tool in ldid gmake dpkg-deb; do command -v "$tool" || { echo "$tool is missing"; exit 1; }; done
+          git clone --quiet --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Build the Safari tweak
+        working-directory: SafariTweak
+        run: |
+          gmake package FINALPACKAGE=1
+          dpkg-deb --contents "$(ls packages/*.deb | head -1)"
+
+      - name: Upload the tweak
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClaudeWebSafariFix-deb
+          path: SafariTweak/packages/*.deb
+          if-no-files-found: error

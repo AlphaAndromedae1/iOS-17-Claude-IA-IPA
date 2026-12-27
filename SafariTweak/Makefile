@@ -10,7 +10,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME := ClaudeWebSafariFix
 ClaudeWebSafariFix_FILES := Tweak.x
 ClaudeWebSafariFix_CFLAGS := -fobjc-arc
-ClaudeWebSafariFix_FRAMEWORKS := Foundation WebKit
+ClaudeWebSafariFix_FRAMEWORKS := Foundation UIKit WebKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
