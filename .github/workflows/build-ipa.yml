@@ -38,6 +38,8 @@ jobs:
   build:
     # Intel runner: GitHub's Apple-silicon macOS runners were too busy to pick jobs up (cancelled
     # after 15 minutes in the queue). Xcode builds the same arm64 iOS code on either.
+    # A version is only published for the app to install once the tests pass.
+    needs: test
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -76,4 +78,17 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "Claude Web $TAG" \
               --generate-notes
+          fi
+
+      # The app's updater installs the latest release: one is made for each new version number.
+      - name: Publish a new version
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml)
+          test -n "$version"
+          if ! gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "v$version" build/ClaudeWeb.ipa --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --title "Claude Web v$version" --generate-notes
           fi

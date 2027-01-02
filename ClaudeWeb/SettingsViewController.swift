@@ -20,6 +20,7 @@ final class SettingsViewController: UITableViewController {
         var safariFillIns: Toggle
         var newerIOS: Toggle
         var reloadWithoutAddOns: () -> Void
+        var checkForUpdates: () -> Void
         var clearCache: () -> Void
         var signOutAndReset: () -> Void
     }
@@ -27,7 +28,7 @@ final class SettingsViewController: UITableViewController {
     private enum Row {
         case info(title: String, value: () -> String)
         case toggle(title: String, toggle: Toggle)
-        case debugLog, copyDiagnostics, reloadWithoutAddOns
+        case debugLog, copyDiagnostics, reloadWithoutAddOns, checkForUpdates
         case privacyReport
         case clearCache, signOutAndReset
     }
@@ -44,6 +45,7 @@ final class SettingsViewController: UITableViewController {
             .info(title: "Version", value: { AppInfo.version.replacingOccurrences(of: "Version ", with: "") }),
             .info(title: "Device", value: { "\(DeviceInfo.model), \(DeviceInfo.memory)" }),
             .info(title: "iOS", value: { DeviceInfo.systemVersion }),
+            .checkForUpdates,
             .info(title: "Add-ons", value: { [addOnsEnabled = self.actions.addOnsEnabled] in
                 addOnsEnabled() ? "On" : "Off until reopened"
             }),
@@ -183,6 +185,9 @@ final class SettingsViewController: UITableViewController {
         case .copyDiagnostics:
             content.text = "Copy Diagnostics"
             content.textProperties.color = .accent
+        case .checkForUpdates:
+            content.text = "Check for Updates"
+            content.textProperties.color = .accent
         case .reloadWithoutAddOns:
             content.text = "Reload Without Add-ons"
             content.textProperties.color = .accent
@@ -216,6 +221,8 @@ final class SettingsViewController: UITableViewController {
                 message: "Device, versions, the page's recent stops and the latest problems from the debug log. "
                     + "Nothing from your conversations."
             )
+        case .checkForUpdates:
+            closeThen(actions.checkForUpdates)
         case .reloadWithoutAddOns:
             closeThen(actions.reloadWithoutAddOns)
         case .privacyReport:

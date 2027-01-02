@@ -73,9 +73,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<!-- Adds Settings > Claude Web > Allow Cross-Website Tracking (off by default). Claude's artifact
-	     viewer runs in a frame from another site, which needs its cookie; iOS 17 has no partitioned cookies. -->
-	<key>NSCrossWebsiteTrackingUsageDescription</key>
-	<string>Lets Claude's artifact viewer, which comes from a second Claude address, keep its cookie.</string>
 </dict>
 </plist>

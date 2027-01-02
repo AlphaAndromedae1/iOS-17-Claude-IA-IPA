@@ -122,6 +122,7 @@ final class WebViewController: UIViewController {
         // Downloads are only kept until they've been shared; drop any left over from last time.
         try? FileManager.default.removeItem(at: Self.downloadsFolder)
 
+        checkForUpdate(manual: false)
         spinner.startAnimating()
         // Install the content rules first, so the very first page load already has the iOS 17
         // style fix and tracker blocking.
@@ -463,6 +464,7 @@ final class WebViewController: UIViewController {
 
     @objc private func appWillEnterForeground() {
         inBackground = false
+        checkForUpdate(manual: false)
         cancelDrop()
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil
@@ -605,6 +607,46 @@ final class WebViewController: UIViewController {
         load(url)
     }
 
+    // MARK: - Updates
+
+    /// On its own it looks at most once a day and only speaks up for a newer version. From Settings
+    /// (`manual`) it always says what it found.
+    private func checkForUpdate(manual: Bool) {
+        let lastChecked = UserDefaults.standard.double(forKey: "LastUpdateCheck")
+        guard manual || Date().timeIntervalSince1970 - lastChecked > 86_400 else { return }
+        Task { @MainActor [weak self] in
+            do {
+                let update = try await Updater.check(current: AppInfo.shortVersion)
+                guard let self else { return }
+                if let update {
+                    // Not over another sheet or in the background: then the next return asks again.
+                    guard manual || (self.presentedViewController == nil && !self.inBackground) else { return }
+                    self.offer(update)
+                } else if manual {
+                    self.showAlert(title: "Up to date", message: AppInfo.version)
+                }
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "LastUpdateCheck")
+            } catch {
+                DebugLog.shared.info("Update", "Couldn't check for a new version", details: error.localizedDescription)
+                if manual { self?.showAlert(title: "Couldn't check", message: error.localizedDescription) }
+            }
+        }
+    }
+
+    private func offer(_ update: Updater.Update) {
+        let alert = UIAlertController(
+            title: "Version \(update.version) is available",
+            message: "TrollStore Lite installs it. If the Magnifier app opens instead, turn on URL Scheme "
+                + "Enabled in TrollStore Lite's settings.",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Later", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Update", style: .default) { _ in
+            UIApplication.shared.open(update.installLink)
+        })
+        topmostPresented.present(alert, animated: true)
+    }
+
     // MARK: - Settings and troubleshooting
 
     private func showSettings() {
@@ -655,6 +697,7 @@ final class WebViewController: UIViewController {
                 }
             ),
             reloadWithoutAddOns: { [weak self] in self?.reloadWithoutAddOns() },
+            checkForUpdates: { [weak self] in self?.checkForUpdate(manual: true) },
             clearCache: { [weak self] in self?.clearCache() },
             signOutAndReset: { [weak self] in self?.signOutAndReset() }
         )

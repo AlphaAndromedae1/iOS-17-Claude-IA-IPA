@@ -33,10 +33,13 @@ enum AppInfo {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Claude Web"
     }
 
+    static var shortVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
     static var version: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        return "Version \(short) (\(build))"
+        return "Version \(shortVersion) (\(build))"
     }
 }
 

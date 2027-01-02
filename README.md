@@ -108,9 +108,6 @@ Shake the phone and choose **Settings & Debug Log**, or tap the button on the er
 - **Blocking:** switches for *Block Trackers*, the *iOS 17 Style Fix*, *Page Scripts*, *Safari
   Fill-ins* (off unless turned on, except inside artifacts) and *Report a Newer iOS*, plus *Privacy Report & Block List* for
   editing the blocked addresses. Each switch reloads the page.
-- **Artifacts:** if one says this browser isn't supported, try iOS Settings → Claude Web → *Allow
-  Cross-Website Tracking*, then reopen the app. It relaxes tracking protection for everything opened in
-  the app, so it's off by default.
 - **Debug Log:** what happened, newest first, with a *Problems* filter. Tap an entry for its full
   details; *Share* sends the whole log as text. It records:
   - page loads, load errors (error domain, code and address), HTTP errors, Cloudflare checks
@@ -140,8 +137,9 @@ the app.
 
 ## Privacy
 
-The app has no analytics, ads or third-party code of its own, and the only addresses built into it
-are claude.ai's. What it keeps stays on the phone: login cookies and site data, the address of
+The app has no analytics, ads or third-party code of its own, and apart from claude.ai the only
+address built into it is GitHub's: about once a day, and when you tap *Check for Updates*, it asks for the latest release, sending
+nothing about you (GitHub sees your IP address, as with any visit). What it keeps stays on the phone: login cookies and site data, the address of
 your last chat, and downloads until you've saved them.
 
 ### Tracker blocking
@@ -203,6 +201,11 @@ support iOS 17.3.1. Otherwise, use a sideloading tool that signs the app with yo
    - [AltStore](https://altstore.io) or [SideStore](https://sidestore.io).
 3. On the iPhone, trust the developer: Settings → General → VPN & Device Management.
    iOS 16+ also asks you to turn on **Developer Mode**: Settings → Privacy & Security → Developer Mode.
+
+**Updates (TrollStore Lite):** turn on *URL Scheme Enabled* in TrollStore Lite's settings. The app
+then asks GitHub once a day whether there's a newer release, and **Update** hands it to TrollStore
+Lite. *Settings & Debug Log → Check for Updates* asks at once. A release is published when a build on
+the default branch has a new version number.
 
 With a free Apple ID, sideloaded apps expire after **7 days** and must be refreshed (AltStore/SideStore
 can do this automatically). A paid developer account makes that one year.
